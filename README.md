@@ -75,10 +75,10 @@ Hypercortex 是一个面向研究与企业的个人知识底座：把分散的�
 cd backend
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env      # 至少确认为 LLM_PROVIDER / SEARCH_PROVIDER
-python run.py             # http://127.0.0.1:8000  （Swagger: /docs）
+test -f .env || cp .env.example .env
+python run.py             # http://127.0.0.1:8001  （Swagger: /docs）
 
-# 前端（开发）
+# 前端开发，在另一个终端从项目根目录执行
 cd frontend
 npm install
 npm run dev               # http://127.0.0.1:8000，/api 代理到 8001
@@ -95,13 +95,13 @@ cd ../backend && python run.py
 
 ## 使用路径
 
-1. 在「知识上传」导入资料，或在「深度思考与研究 → 来源」直接上传
-2. 首次进入「深度思考与研究」会要求初始化工作区，选择模板（研究型 / 阅读型 / 业务型 / 通用型）
-3. 「来源」里点「全部编译」，观察队列进度
+1. 在工作台新建项目并选择模板（研究型 / 阅读型 / 业务型 / 个人成长型 / 通用型）。旧项目可以从「深度思考与研究」初始化。
+2. 「知识上传」解析完成后，默认自动同步到项目的研究工作区。关闭同步时，可在「来源」手动导入知识库文档。直接在「来源」上传的文件仅进入 Wiki。
+3. 「活动」显示编译队列。关闭自动编译后，可在「来源」点「全部编译」。
 4. 「知识页」阅读编译结果，`[[wikilink]]` 可跳转，页面底部有强关联与被引用
 5. 「图谱」看主题簇与知识缺口，缺口可一键研究
-6. 「研究」发起深度研究，结果自动写入 `wiki/queries/`
-7. 「审阅」处理矛盾与缺页，「问答」基于页面提问并回存结论
+6. 「深度研究」选本地资料或联网检索，结果自动写入 `wiki/queries/`
+7. 「审阅」处理矛盾与缺页，「知识库」中可通过会话提问，查看原件或知识页并回存结论
 
 ## 目录结构（单个项目工作区）
 
@@ -150,7 +150,7 @@ data/wiki/<project_id>/
 | GET | `/graph`、`/insights`、`/related` | 图谱、洞察、邻居 |
 | POST | `/search` | 混合检索 + 编号上下文 |
 | POST | `/chat` · GET/POST `/sessions` · POST `/chat/save` | 问答与会话 |
-| GET/POST | `/research`、`/research/{id}` | 深度研究 |
+| GET/POST | `/research`、`/research/{id}`、`/research/{id}/cancel` | 研究列表、启动、查看与取消 |
 | GET | `/lint` · GET/POST `/reviews` | 质检与审阅 |
 | GET | `/export` · POST `/import` | 项目归档迁移 |
 
@@ -160,7 +160,7 @@ data/wiki/<project_id>/
 | --- | --- | --- |
 | `LLM_PROVIDER` | `none` 时走确定性编译 | 生产填 `openai`（兼容任意 OpenAI 协议端点） |
 | `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` | 模型接入 | `LLM_BASE_URL` 指向自建网关可避免域名问题 |
-| `SEARCH_PROVIDER` | `auto`/`duckduckgo`/`tavily`/`serpapi`/`searxng` | 生产用 `tavily`，内网用 `searxng` |
+| `SEARCH_PROVIDER` | `none`/`auto`/`duckduckgo`/`tavily`/`serpapi`/`searxng` | 生产用 `tavily`，内网用 `searxng` |
 | `EMBEDDING_PROVIDER` | `local`/`openai`/`hash` | 离线环境可用 `hash` 兜底 |
 | `WIKI_ENABLED` | 是否启动编译队列 worker | 默认 `true` |
 
@@ -171,10 +171,20 @@ data/wiki/<project_id>/
 - **降级可用**：没有 LLM / 没有检索服务时，功能明确降级并说明原因，而不是沉默或编造
 - **可解释检索**：每条结果都带「命中词 / 共享来源 / 共同邻居 / 图扩展」等理由
 
+## 本地验证
+
+在项目根目录执行以下命令。测试使用临时数据目录和本机 HTTP 服务，覆盖网页检索、抓取、归档、编译和取消。
+
+    PYTHONPATH=backend backend/.venv/bin/python -m unittest discover -s backend/tests
+    npm --prefix frontend run lint
+    npm --prefix frontend run build
+
+离线使用时可以设置 `SEARCH_PROVIDER=none` 并选择本地研究。未配置模型时，回答和研究结果会展示证据摘录。联网研究需在后端能访问所选检索服务和来源网页的环境中运行。
+
 ## 运行与验证备注
 
 - **生产构建要在 WSL 内做**：`frontend/node_modules` 是 linux-x64 二进制（`@esbuild/linux-x64`、`@rollup/rollup-linux-x64-*`），在 Windows 侧执行 `vite build` 会报 rollup 平台包缺失。改完前端后在 WSL 里 `cd frontend && npm run build`，后端才会托管新的 `dist`。
-- **后端重启才会加载 wiki 模块**：`/api/wiki/*` 由 `app/wiki/api.py` 提供，旧的 uvicorn 进程不会热更新；重启后访问 `/api/wiki/templates` 能返回四套模板即说明生效。
+- **后端重启才会加载 wiki 模块**：`/api/wiki/*` 由 `app/wiki/api.py` 提供，旧的 uvicorn 进程不会热更新；重启后访问 `/api/wiki/templates` 能返回五套模板即说明生效。
 - **升级到新代码后先跑一遍冒烟路径**：初始化 → 上传一份 md → 队列跑完 → 图谱/检索/问答，能覆盖编译、索引、图谱、检索四条主链路。
 
 

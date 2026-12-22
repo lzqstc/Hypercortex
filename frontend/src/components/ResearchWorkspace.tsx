@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type ResearchDetail, type ResearchTask } from '@/services/api'
-import { useFeedback } from '@/components/Feedback'
+import { useFeedback } from '@/components/useFeedback'
 import { getCurrentProject } from '@/utils/project'
 
 const STEP_LABELS = [
@@ -35,10 +35,8 @@ const ResearchWorkspace = ({ projectId }: { projectId?: string }) => {
 
     useEffect(() => () => stopTimer(), [])
 
-    const load = useCallback(async () => {
-        setLoading(true)
-        try {
-            const response = await api.research.list(activeProject)
+    const load = useCallback(() => {
+        return api.research.list(activeProject).then(async response => {
             const items = response.items || []
             setHistory(items.slice(0, 6))
             if (items.length) {
@@ -47,13 +45,12 @@ const ResearchWorkspace = ({ projectId }: { projectId?: string }) => {
             } else {
                 setTask(null)
             }
-        } catch {
-            // 后端尚未启动时保留空工作台，用户仍可输入主题
+        }).catch(() => {
             setHistory([])
             setTask(null)
-        } finally {
+        }).finally(() => {
             setLoading(false)
-        }
+        })
     }, [activeProject])
 
     useEffect(() => {

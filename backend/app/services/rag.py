@@ -33,6 +33,7 @@ class RAGService:
         top_k: int = 6,
         include_citations: bool = True,
         history: list[dict[str, str]] | None = None,
+        thread_id: str | None = None,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         sources, low_confidence = await asyncio.to_thread(
@@ -58,6 +59,7 @@ class RAGService:
             sources=source_payload,
             model=model,
             latency_ms=latency_ms,
+            thread_id=thread_id,
         )
         conversation["lowConfidence"] = low_confidence
         conversation["projectId"] = project_id

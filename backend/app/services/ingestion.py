@@ -7,6 +7,9 @@ from typing import Any
 
 from ..config import Settings
 from ..db import Database
+from ..wiki.store import workspace_for
+from ..wiki.templates import resolve_template
+from ..wiki.ingest import IngestService
 from .bm25 import BM25IndexManager
 from .chunker import chunk_sections
 from .embeddings import EmbeddingService
@@ -24,12 +27,14 @@ class IngestionService:
         embeddings: EmbeddingService,
         vector_store: VectorStore,
         bm25: BM25IndexManager,
+        wiki: IngestService | None = None,
     ):
         self.settings = settings
         self.db = db
         self.embeddings = embeddings
         self.vector_store = vector_store
         self.bm25 = bm25
+        self.wiki = wiki
         self._stop_event = asyncio.Event()
         self._wake_event = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
@@ -121,6 +126,12 @@ class IngestionService:
         if not sections:
             raise ParserError("未能从文件中提取到可检索文本")
 
+        if kind == "url":
+            snapshot = self.settings.uploads_path / job_id / f"{document_id}.md"
+            snapshot.parent.mkdir(parents=True, exist_ok=True)
+            body = "\n\n".join(section.text for section in sections)
+            snapshot.write_text(f"# {filename}\n\n{document['source_url']}\n\n{body}", encoding="utf-8")
+            self.db.update_document(document_id, stored_path=str(snapshot), size=snapshot.stat().st_size, mime="text/markdown")
         max_page = max((section.page or 0 for section in sections), default=0)
         self.db.update_document(document_id, progress=20, pages=max_page)
 
@@ -185,12 +196,27 @@ class IngestionService:
             chunk_count=len(records),
             error=None,
         )
+        if self.wiki and self.db.get_settings().get("autoSync", True):
+            try:
+                await asyncio.to_thread(self._sync_wiki, project_id, document_id)
+            except Exception:
+                logger.exception("Wiki synchronization failed for %s", document_id)
+                self.db.add_notification("研究同步失败", f"请从研究工作区的来源页重新导入《{filename}》")
         self.db.refresh_job_status(job_id)
         self.db.add_notification(
             "资料解析完成",
             f"《{filename}》已生成 {len(records)} 个检索片段",
         )
         logger.info("Document completed id=%s chunks=%s", document_id, len(records))
+
+    def _sync_wiki(self, project_id: str, document_id: str) -> None:
+        project = self.db.get_project(project_id)
+        document = self.db.get_document(document_id)
+        if not project or not document or not self.wiki:
+            return
+        workspace = workspace_for(self.settings, project_id, project["name"])
+        workspace.ensure(resolve_template(project["template"]))
+        self.wiki.import_documents(workspace, [document])
 
     def _mark_failed(self, document: dict[str, Any], exc: Exception) -> None:
         try:

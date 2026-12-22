@@ -1,7 +1,9 @@
+import { Maximize, ZoomIn, ZoomOut } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useFeedback } from '@/components/Feedback'
+import { useFeedback } from '@/components/useFeedback'
 import { wikiApi, type GraphData, type GraphNode, type InsightData } from './wikiApi'
-import { EmptyState, PanelHead, Tag, typeLabel } from './ui'
+import { EmptyState, PanelHead, Tag } from './ui'
+import { typeLabel } from './format'
 
 interface Props {
   projectId: string
@@ -19,6 +21,8 @@ interface SimNode extends GraphNode {
 
 const GRAPH_LIMIT = 320
 
+const colors = ['#078470', '#566bb1', '#c87335', '#94568e', '#498335', '#af4246', '#297e9d']
+
 const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) => {
   const { notify, track } = useFeedback()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -26,7 +30,7 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
   const nodesRef = useRef<SimNode[]>([])
   const edgesRef = useRef<{ source: string; target: string; weight: number; score: number }[]>([])
   const viewRef = useRef({ k: 1, x: 0, y: 0 })
-  const frameRef = useRef(0)
+  const [layout, setLayout] = useState(0)
   const dragRef = useRef<{ mode: 'pan' | 'node' | null; id: string; startX: number; startY: number; originX: number; originY: number }>({
     mode: null,
     id: '',
@@ -39,24 +43,28 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
   const [graph, setGraph] = useState<GraphData | null>(null)
   const [insights, setInsights] = useState<InsightData | null>(null)
   const [loading, setLoading] = useState(true)
+  const [colorMode, setColorMode] = useState('community')
   const [typeFilter, setTypeFilter] = useState('')
   const [selected, setSelected] = useState<string>('')
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const [graphData, insightData] = await Promise.all([
+  const requestId = useRef(0)
+  const load = useCallback(() => {
+      const id = ++requestId.current
+      return Promise.all([
         wikiApi.graph(projectId, typeFilter || undefined),
         wikiApi.insights(projectId),
-      ])
+      ]).then(([graphData, insightData]) => {
+      if (id !== requestId.current) return
       setGraph(graphData)
       setInsights(insightData)
-    } catch {
+    }).catch(() => {
+      if (id !== requestId.current) return
       setGraph(null)
-    } finally {
-      setLoading(false)
-    }
-  }, [projectId, typeFilter])
+      notify("图谱加载失败，请刷新重试", "error")
+    }).finally(() => {
+      if (id === requestId.current) setLoading(false)
+    })
+  }, [projectId, typeFilter, notify])
 
   useEffect(() => {
     void load()
@@ -67,7 +75,17 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
     return [...set]
   }, [graph])
 
+
   const nodes = useMemo(() => graph?.nodes || [], [graph])
+  const zoom = (factor: number) => {
+    const view = viewRef.current
+    const centerX = (wrapRef.current?.clientWidth || 0) / 2
+    const centerY = (wrapRef.current?.clientHeight || 0) / 2
+    const next = Math.min(4, Math.max(.35, view.k * factor))
+    view.x = centerX - (centerX - view.x) * next / view.k
+    view.y = centerY - (centerY - view.y) * next / view.k
+    view.k = next
+  }
 
   // 力导向布局：只做「斥力 + 弹簧 + 向心」，够用且可解释
   useEffect(() => {
@@ -77,7 +95,7 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
     const centerY = height / 2
     const radius = Math.min(width, height) * 0.34
     const positioned: SimNode[] = nodes.slice(0, GRAPH_LIMIT).map((node, index) => {
-      const angle = (index / Math.max(1, nodes.length)) * Math.PI * 2
+      const angle = (index / Math.max(1, nodes.length)) * Math.PI * 2 + layout * 0.7
       const weight = 0.4 + ((index * 37) % 100) / 140
       return {
         ...node,
@@ -92,7 +110,7 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
       (edge) => positioned.some((node) => node.id === edge.source) && positioned.some((node) => node.id === edge.target),
     )
     viewRef.current = { k: 1, x: 0, y: 0 }
-  }, [graph, nodes])
+  }, [graph, nodes, layout])
   useEffect(() => {
     const canvas = canvasRef.current
     const wrap = wrapRef.current
@@ -104,7 +122,7 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
     let height = 0
     const resize = () => {
       const rect = wrap.getBoundingClientRect()
-      width = Math.max(320, rect.width)
+      width = Math.max(1, rect.width)
       height = Math.max(320, rect.height)
       const dpr = window.devicePixelRatio || 1
       canvas.width = width * dpr
@@ -140,7 +158,7 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
             dy = (j % 2 ? 1 : -1) * 0.6
             distance = 0.8
           }
-          const repulsion = (1800 / (distance * distance)) * alpha
+          const repulsion = (3300 / (distance * distance)) * alpha
           const fx = (dx / distance) * repulsion
           const fy = (dy / distance) * repulsion
           a.vx += fx
@@ -156,7 +174,7 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
         const dx = b.x - a.x
         const dy = b.y - a.y
         const distance = Math.max(0.01, Math.hypot(dx, dy))
-        const target = 70 + 60 * (1 - edge.weight)
+        const target = 110 + 78 * (1 - edge.weight)
         const force = ((distance - target) / distance) * 0.045 * alpha
         a.vx += dx * force
         a.vy += dy * force
@@ -164,8 +182,8 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
         b.vy -= dy * force
       })
       list.forEach((node) => {
-        node.vx += (centerX - node.x) * 0.0016
-        node.vy += (centerY - node.y) * 0.0016
+        node.vx += (centerX - node.x) * 0.0011
+        node.vy += (centerY - node.y) * 0.0011
         if (node.id !== dragRef.current.id) {
           node.vx *= 0.82
           node.vy *= 0.82
@@ -207,8 +225,8 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
           ? 'rgba(75,78,240,0.65)'
           : dim
             ? 'rgba(148,163,184,0.08)'
-            : `rgba(100,116,139,${0.10 + 0.22 * edge.weight})`
-        context.lineWidth = active ? 1.6 : 0.8
+            : `rgba(100,116,139,${0.25 + 0.34 * edge.weight})`
+        context.lineWidth = active ? 2 : 0.8 + edge.weight * 1.6
         context.stroke()
       })
 
@@ -217,7 +235,7 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
         const radius = 4 + Math.sqrt(node.linkCount + 1) * 2.4
         context.beginPath()
         context.arc(node.x, node.y, node.id === focus ? radius + 3 : radius, 0, Math.PI * 2)
-        context.fillStyle = dim ? 'rgba(203,213,225,0.55)' : node.color
+        context.fillStyle = dim ? 'rgba(203,213,225,0.55)' : colorMode === 'type' ? colors[types.indexOf(node.type) % colors.length] : node.color
         context.globalAlpha = dim ? 0.4 : 1
         context.fill()
         context.globalAlpha = 1
@@ -226,12 +244,15 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
           context.strokeStyle = 'rgba(15,23,42,0.35)'
           context.stroke()
         }
-        const showLabel = node.id === focus || node.linkCount >= 4 || view.k > 1.6
+        const showLabel = list.length <= 28 || node.id === focus || node.linkCount >= 4 || view.k > 1.6
         if (showLabel) {
-          context.font = `${node.id === focus ? 12 : 10.5}px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`
+          context.font = `${node.id === focus ? 14 : 12}px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`
           context.fillStyle = dim ? 'rgba(148,163,184,0.6)' : 'rgba(15,23,42,0.82)'
           context.textAlign = 'center'
           const label = node.label.length > 12 ? `${node.label.slice(0, 11)}…` : node.label
+          context.strokeStyle = '#f7faf9'
+          context.lineWidth = 4
+          context.strokeText(label, node.x, node.y - radius - 6)
           context.fillText(label, node.x, node.y - radius - 6)
         }
       })
@@ -358,9 +379,9 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
       canvas.removeEventListener('pointerup', onPointerUp)
       canvas.removeEventListener('wheel', onWheel)
       canvas.removeEventListener('dblclick', onDouble)
-      if (frameRef.current) window.cancelAnimationFrame(frameRef.current)
+
     }
-  }, [graph, onOpenPage])
+  }, [graph, onOpenPage, colorMode, types, layout])
 
   const selectedNode = nodes.find((node) => node.id === selected)
   const selectedEdges = (graph?.edges || []).filter((edge) => edge.source === selected || edge.target === selected)
@@ -390,7 +411,14 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
         }
         actions={
           <>
+            <button className="icon" aria-label="放大图谱" onClick={() => zoom(1.25)}><ZoomIn /></button>
+            <button className="icon" aria-label="缩小图谱" onClick={() => zoom(.8)}><ZoomOut /></button>
+            <button className="icon" aria-label="复位图谱" onClick={() => {viewRef.current={k:1,x:0,y:0}}}><Maximize /></button>
+            <select aria-label="图谱着色" className="hc-studio__input is-compact" value={colorMode} onChange={e => setColorMode(e.target.value)}>
+              <option value="community">按主题簇着色</option><option value="type">按类型着色</option>
+            </select>
             <select
+              aria-label="筛选节点类型"
               className="hc-studio__input is-compact"
               value={typeFilter}
               onChange={(event) => setTypeFilter(event.target.value)}
@@ -406,16 +434,13 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
               type="button"
               className="hc-studio__btn is-ghost"
               onClick={() => {
-                nodesRef.current.forEach((node) => {
-                  node.vx = (Math.random() - 0.5) * 6
-                  node.vy = (Math.random() - 0.5) * 6
-                })
+                setLayout(previous => previous + 1)
                 notify('已重新布局', 'success')
               }}
             >
               重排
             </button>
-            <button type="button" className="hc-studio__btn" onClick={() => void load()} disabled={loading}>
+            <button type="button" className="hc-studio__btn" onClick={() => { setLoading(true); void load() }} disabled={loading}>
               刷新
             </button>
           </>
@@ -429,7 +454,9 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
           <div className="hc-studio__canvas" ref={wrapRef}>
             <canvas ref={canvasRef} />
             <div className="hc-studio__canvas-legend">
-              {(graph?.communities || []).slice(0, 8).map((community) => (
+              {colorMode === 'type' ? types.map((type,index) => <span key={type} className="hc-studio__legend-item">
+                <i style={{background:colors[index % colors.length]}} />{typeLabel(type)} <em>{nodes.filter(n => n.type === type).length}</em>
+              </span>) : (graph?.communities || []).slice(0, 8).map((community) => (
                 <span key={community.id} className="hc-studio__legend-item">
                   <i style={{ background: community.color }} />
                   {community.label}
@@ -442,6 +469,10 @@ const GraphPanel = ({ projectId, onOpenPage, onResearch, refreshKey }: Props) =>
           </div>
 
           <aside className="hc-studio__graph-side">
+            <select aria-label="定位知识页" className="hc-studio__input" value={selected} onChange={e => setSelected(e.target.value)}>
+              <option value="">选择知识页</option>
+              {nodes.map(node => <option key={node.id} value={node.id}>{node.label}</option>)}
+            </select>
             {selectedNode ? (
               <div className="hc-studio__card">
                 <header className="hc-studio__card-head">

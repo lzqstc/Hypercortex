@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { useFeedback } from '@/components/Feedback'
+import { useFeedback } from '@/components/useFeedback'
 import { wikiApi, type SearchResult } from './wikiApi'
-import { EmptyState, PanelHead, Tag, shortPath, typeLabel } from './ui'
+import { EmptyState, PanelHead, Tag } from './ui'
+import { shortPath, typeLabel } from './format'
 
 interface Props {
   projectId: string
@@ -50,12 +51,12 @@ const SearchPanel = ({ projectId, onOpenPage }: Props) => {
 
       <div className="hc-studio__searchbar">
         <input
-          className="hc-studio__input is-large"
+          aria-label="检索关键词" maxLength={2000} className="hc-studio__input is-large"
           placeholder="问一个具体问题，或输入关键词：例如「低空经济 空域管理 瓶颈」"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter') void run()
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing && !loading) void run()
           }}
         />
         <button type="button" className="hc-studio__btn is-primary" onClick={() => void run()} disabled={loading}>
@@ -105,11 +106,11 @@ const SearchPanel = ({ projectId, onOpenPage }: Props) => {
                   </div>
                 </div>
                 <div className="hc-studio__row-actions">
-                  {hit.kind !== 'source' ? (
+                  {(
                     <button type="button" className="hc-studio__link" onClick={() => onOpenPage(hit.path)}>
                       打开
                     </button>
-                  ) : null}
+                  )}
                 </div>
               </li>
             ))}

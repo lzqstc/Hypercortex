@@ -1,13 +1,10 @@
-import { RouterView } from "./router";
-import CheckerBadge from "./components/CheckerBadge";
+import { BrowserRouter } from 'react-router'
+import Workspace from './components/Workspace'
 
-const App = () => {
-    return (
-        <>
-            <RouterView />
-            <CheckerBadge />
-        </>
-    );
+export default function App() {
+  return (
+    <BrowserRouter>
+      <Workspace />
+    </BrowserRouter>
+  )
 }
-
-export default App;

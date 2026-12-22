@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react'
-import { useFeedback } from '@/components/Feedback'
+import { useFeedback } from '@/components/useFeedback'
 import { wikiApi, type SourceItem } from './wikiApi'
-import { EmptyState, PanelHead, Tag, formatSize, formatTime } from './ui'
-import Markdown from './Markdown'
+import { EmptyState, PanelHead, Tag } from './ui'
+import { formatSize, formatTime } from './format'
 
 interface Props {
   projectId: string
@@ -27,7 +27,6 @@ const SourcesPanel = ({ projectId, sources, loading, onRefresh, onOpenPage }: Pr
   const { notify, track } = useFeedback()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [busy, setBusy] = useState('')
-  const [preview, setPreview] = useState<{ name: string; content: string } | null>(null)
   const [filter, setFilter] = useState('')
 
   const visible = sources.filter((item) => !filter || item.name.toLowerCase().includes(filter.toLowerCase()))
@@ -38,8 +37,7 @@ const SourcesPanel = ({ projectId, sources, loading, onRefresh, onOpenPage }: Pr
     setBusy('upload')
     const result = await track(() => wikiApi.sources.upload(projectId, Array.from(files)), {
       loading: `正在上传 ${files.length} 个文件`,
-      success: '已加入编译队列',
-      error: '上传失败',
+      success: '已保存到来源',
     })
     setBusy('')
     if (inputRef.current) inputRef.current.value = ''
@@ -63,17 +61,9 @@ const SourcesPanel = ({ projectId, sources, loading, onRefresh, onOpenPage }: Pr
     const result = await track(() => wikiApi.ingest(projectId, [item.path], force), {
       loading: `正在编译《${item.name}》`,
       success: '已加入编译队列',
-      error: '编译失败',
     })
     setBusy('')
     if (result) onRefresh()
-  }
-
-  const openPreview = async (item: SourceItem) => {
-    setBusy(`preview-${item.path}`)
-    const result = await track(() => wikiApi.sources.content(projectId, item.path), { error: '无法解析该资料' })
-    setBusy('')
-    if (result) setPreview(result)
   }
 
   return (
@@ -91,11 +81,11 @@ const SourcesPanel = ({ projectId, sources, loading, onRefresh, onOpenPage }: Pr
                 setBusy('import')
                 const result = await track(() => wikiApi.sources.importDocuments(projectId), {
                   loading: '正在导入知识库文档',
-                  success: '已导入并加入队列',
                   error: '导入失败',
                 })
                 setBusy('')
                 if (result) {
+                  notify('已同步 ' + result.items.length + ' 份资料，' + result.tasks.length + ' 份已排队编译', 'success')
                   if (result.missing.length) notify(`${result.missing.length} 份文档缺少本地原件，已跳过`, 'info')
                   onRefresh()
                 }
@@ -103,14 +93,14 @@ const SourcesPanel = ({ projectId, sources, loading, onRefresh, onOpenPage }: Pr
             >
               导入知识库文档
             </button>
-            <button type="button" className="hc-studio__btn" onClick={() => void compileAll()} disabled={!sources.length}>
+            <button type="button" className="hc-studio__btn" onClick={() => void compileAll()} disabled={!sources.length || !!busy}>
               全部编译
             </button>
             <button
               type="button"
               className="hc-studio__btn is-primary"
               onClick={() => inputRef.current?.click()}
-              disabled={busy === 'upload'}
+              disabled={!!busy}
             >
               {busy === 'upload' ? '上传中…' : '上传资料'}
             </button>
@@ -130,17 +120,19 @@ const SourcesPanel = ({ projectId, sources, loading, onRefresh, onOpenPage }: Pr
       <div className="hc-studio__toolbar">
         <input
           className="hc-studio__input"
-          placeholder="按文件名筛选"
+          placeholder="按文件名筛选" aria-label="按文件名筛选"
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
         />
-        <span className="hc-studio__muted">支持 PDF / Office / Markdown / 网页存档；文件夹结构会保留为编译上下文</span>
+        <span className="hc-studio__muted">支持 PDF / Office / Markdown / 网页存档</span>
       </div>
 
-      {visible.length === 0 ? (
+      {!visible.length && sources.length ? (
+        <EmptyState title="未找到匹配的资料" hint="试试其他文件名或清空筛选条件。" />
+      ) : visible.length === 0 ? (
         <EmptyState
           title={loading ? '正在读取资料…' : '还没有原始资料'}
-          hint="上传资料后会自动进入两步式编译：先分析结构，再生成带 frontmatter 的 wiki 页面。"
+          hint="可上传文件，或导入当前知识库中已解析的资料。"
           action={
             <button type="button" className="hc-studio__btn is-primary" onClick={() => inputRef.current?.click()}>
               选择文件
@@ -164,7 +156,7 @@ const SourcesPanel = ({ projectId, sources, loading, onRefresh, onOpenPage }: Pr
               </div>
               <Tag tone={item.ingested ? 'green' : 'slate'}>{item.ingested ? '已编译' : '未编译'}</Tag>
               <div className="hc-studio__row-actions">
-                <button type="button" className="hc-studio__link" onClick={() => void openPreview(item)}>
+                <button type="button" className="hc-studio__link" onClick={() => onOpenPage(item.path)}>
                   预览
                 </button>
                 {item.wikiPage ? (
@@ -189,22 +181,6 @@ const SourcesPanel = ({ projectId, sources, loading, onRefresh, onOpenPage }: Pr
         </ul>
       )}
 
-      {preview ? (
-        <div className="hc-studio__drawer" role="dialog" aria-label="资料来源预览">
-          <header className="hc-studio__drawer-head">
-            <div>
-              <strong>{preview.name}</strong>
-              <span className="hc-studio__muted">解析后文本 · {preview.content.length} 字</span>
-            </div>
-            <button type="button" className="hc-studio__btn is-ghost" onClick={() => setPreview(null)}>
-              关闭
-            </button>
-          </header>
-          <div className="hc-studio__drawer-body">
-            <Markdown content={preview.content.slice(0, 20000)} compact />
-          </div>
-        </div>
-      ) : null}
     </div>
   )
 

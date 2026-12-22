@@ -21,6 +21,9 @@ import httpx
 from ..config import Settings
 from ..services.parsers import ParserError, _validate_public_url
 from .llm import LLMBridge
+from .ingest import IngestService
+from .search import WikiSearcher
+from .vectors import PageVectorIndex
 from .store import WikiWorkspace, build_frontmatter, normalize_body, safe_slug, today, utcnow
 
 logger = logging.getLogger(__name__)
@@ -74,8 +77,13 @@ class SearchError(RuntimeError):
     pass
 
 
+class ResearchCancelled(Exception):
+    pass
+
+
 class DeepResearchService:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, ingest: IngestService):
+        self.ingest = ingest
         self.settings = settings
         self.llm = LLMBridge(settings)
         self._tasks: dict[str, asyncio.Task] = {}
@@ -91,7 +99,17 @@ class DeepResearchService:
     def get_task(self, workspace: WikiWorkspace, task_id: str) -> dict[str, Any] | None:
         return next((item for item in self.list_tasks(workspace) if item.get("id") == task_id), None)
 
+    def recover(self, workspace: WikiWorkspace) -> None:
+        for task in self.list_tasks(workspace):
+            if task.get("status") == "running":
+                self._patch(workspace, task["id"], status="error", stage="已中断",
+                            error="服务重启中断了研究，请重新发起。", steps=_fail_steps(task.get("steps", [])))
+
     def _save(self, workspace: WikiWorkspace, task: dict[str, Any]) -> None:
+        with workspace.lock:
+            self._save_task(workspace, task)
+
+    def _save_task(self, workspace: WikiWorkspace, task: dict[str, Any]) -> None:
         items = self.list_tasks(workspace)
         replaced = False
         for index, item in enumerate(items):
@@ -104,11 +122,31 @@ class DeepResearchService:
         workspace.write_json(".llm-wiki/research.json", items[:60])
 
     def _patch(self, workspace: WikiWorkspace, task_id: str, **fields: Any) -> dict[str, Any]:
-        task = self.get_task(workspace, task_id) or {"id": task_id}
-        task.update(fields)
-        task["updatedAt"] = utcnow()
-        self._save(workspace, task)
-        return task
+        with workspace.lock:
+            task = self.get_task(workspace, task_id)
+            if not task or task.get("status") == "cancelled":
+                raise ResearchCancelled
+            task.update(fields)
+            task["updatedAt"] = utcnow()
+            self._save_task(workspace, task)
+            return task
+
+    def cancel(self, workspace: WikiWorkspace, task_id: str) -> bool:
+        with workspace.lock:
+            task = self.get_task(workspace, task_id)
+            if not task or task["status"] != "running" or task["progress"] >= 85:
+                return False
+            steps = task["steps"]
+            for step in steps:
+                if step["status"] == "running":
+                    step["status"] = "cancelled"
+            self._patch(workspace, task_id, status="cancelled", stage="已取消", steps=steps)
+            return True
+
+    def _check_running(self, workspace: WikiWorkspace, task_id: str) -> None:
+        task = self.get_task(workspace, task_id)
+        if not task or task["status"] != "running":
+            raise ResearchCancelled
 
     # ------------------------------------------------------------------
     # 启动
@@ -120,6 +158,7 @@ class DeepResearchService:
         *,
         seed_pages: list[str] | None = None,
         auto_ingest: bool = True,
+        scope: str = "web",
     ) -> dict[str, Any]:
         topic = (topic or "").strip()
         if not topic:
@@ -143,11 +182,17 @@ class DeepResearchService:
             "pagePath": "",
             "content": "",
             "gaps": [],
-            "autoIngest": auto_ingest,
+            "autoIngest": auto_ingest and scope == "web",
+            "scope": scope,
             "seedPages": seed_pages or [],
             "createdAt": utcnow(),
             "updatedAt": utcnow(),
         }
+        if scope == "local":
+            task["steps"] = [
+                {"key": "search", "label": "检索项目资料", "status": "running"},
+                {"key": "synthesize", "label": "整理证据并写入研究页", "status": "pending"},
+            ]
         self._save(workspace, task)
         runner = asyncio.create_task(self._run(workspace, task["id"]))
         self._tasks[task["id"]] = runner
@@ -157,15 +202,19 @@ class DeepResearchService:
     async def _run(self, workspace: WikiWorkspace, task_id: str) -> None:
         try:
             await asyncio.to_thread(self._execute, workspace, task_id)
+        except ResearchCancelled:
+            return
         except Exception as exc:  # noqa: BLE001
-            logger.exception("Deep research failed: %s", task_id)
             task = self.get_task(workspace, task_id) or {}
+            if task.get("status") != "running":
+                return
+            logger.warning("Deep research %s failed (%s)", task_id, type(exc).__name__)
             self._patch(
                 workspace,
                 task_id,
                 status="error",
                 stage="失败",
-                error=str(exc)[:400],
+                error=str(exc)[:400] if isinstance(exc, SearchError) else "研究失败，请检查服务配置和资料格式后重试。",
                 progress=100,
                 steps=_fail_steps(task.get("steps") or []),
             )
@@ -180,6 +229,9 @@ class DeepResearchService:
         topic = str(task["topic"])
         workspace.ensure()
 
+        if task.get("scope") == "local":
+            self._local_research(workspace, task)
+            return
         queries = self._plan_queries(workspace, topic, task.get("seedPages") or [])
         self._patch(
             workspace,
@@ -193,8 +245,11 @@ class DeepResearchService:
         results: list[dict[str, Any]] = []
         errors: list[str] = []
         for query in queries:
+            self._check_running(workspace, task_id)
             try:
                 results.extend(self._search(query))
+            except (httpx.HTTPError, ValueError) as exc:
+                errors.append(f"检索服务请求失败：{type(exc).__name__}")
             except SearchError as exc:
                 errors.append(f"{query}：{exc}")
             if len(results) >= MAX_PAGES * 2:
@@ -217,8 +272,9 @@ class DeepResearchService:
         documents: list[dict[str, Any]] = []
         seen_urls: set[str] = set()
         for item in results:
+            self._check_running(workspace, task_id)
             url = str(item.get("url") or "")
-            if not url or url in seen_urls:
+            if not url.startswith(("http://", "https://")) or url in seen_urls:
                 continue
             seen_urls.add(url)
             content = item.get("content") or ""
@@ -257,15 +313,13 @@ class DeepResearchService:
 
         internal = self._internal_context(workspace, topic)
         content, gaps = self._synthesize(workspace, topic, documents, internal)
-        page_path = self._write_page(workspace, topic, content, documents)
 
         self._patch(
             workspace,
             task_id,
-            stage="归档原始网页",
+            stage="保存研究页",
             progress=85,
             content=content,
-            pagePath=page_path,
             gaps=gaps,
             steps=_steps("synthesize", done=True, next_key="ingest"),
         )
@@ -273,7 +327,13 @@ class DeepResearchService:
         archived: list[str] = []
         if task.get("autoIngest", True):
             archived = self._archive_sources(workspace, topic, documents)
-
+            self.ingest.enqueue(workspace, archived)
+        if self.llm.available() and "## 材料来源" not in content:
+            content += "\n\n## 材料来源\n" + "\n".join(
+                f"{i}. [{doc['title']}]({doc['url']})" for i, doc in enumerate(documents, 1)
+            )
+        page_path = self._write_page(workspace, topic, content, documents, archived)
+        self._index_page(workspace, page_path)
         workspace.rebuild_index()
         workspace.rebuild_overview()
         workspace.append_log("research", topic[:60], f"检索 {len(queries)} 路 · 采用 {len(documents)} 篇 · 归档 {len(archived)} 份")
@@ -284,12 +344,78 @@ class DeepResearchService:
             stage="已完成",
             progress=100,
             archivedSources=archived,
-            steps=_steps("ingest", done=True),
+            content=content,
+            pagePath=page_path,
+            steps=_steps("ingest", done=True) if task.get("autoIngest") else _steps("synthesize")[:-1],
         )
 
     # ------------------------------------------------------------------
     # 规划
     # ------------------------------------------------------------------
+    def _index_page(self, workspace: WikiWorkspace, path: str) -> None:
+        if workspace.settings().get("vectorSearch"):
+            try:
+                PageVectorIndex(workspace, self.ingest.embeddings).upsert_page(path)
+            except Exception:
+                logger.warning("Could not index research page %s", path, exc_info=True)
+
+    def _local_research(self, workspace: WikiWorkspace, task: dict[str, Any]) -> None:
+        topic = task["topic"]
+        searcher = WikiSearcher(workspace, self.ingest.embeddings)
+        hits = searcher.search(topic, expand=False, limit=12)
+        evidence = []
+        seen = set()
+        for hit in hits:
+            if hit.type == "query" or not hit.snippet or hit.snippet in seen:
+                continue
+            seen.add(hit.snippet)
+            evidence.append(hit)
+        if not evidence:
+            raise SearchError("没有找到相关证据，请导入资料或更换关键词。")
+        steps = task["steps"]
+        steps[0]["status"] = "done"
+        steps[1]["status"] = "running"
+        sources = [
+            {"index": i, "title": hit.title, "path": hit.path, "url": ""}
+            for i, hit in enumerate(evidence, 1)
+        ]
+        self._patch(workspace, task["id"], stage="整理证据", progress=60, steps=steps,
+                    queries=[topic], sources=sources)
+        body = ""
+        if self.llm.available():
+            documents = [
+                {"title": hit.title, "url": hit.path, "content": hit.snippet + "\n" + hit.content[:3200]}
+                for hit in evidence
+            ]
+            try:
+                body = self._synthesize_with_llm(workspace, topic, documents, "")
+            except Exception:
+                logger.warning("Using local evidence excerpts", exc_info=True)
+        if not body:
+            body = f"# {topic}\n\n## 项目证据摘录\n\n" + "\n\n".join(
+                f"- {hit.snippet} [{i}]" for i, hit in enumerate(evidence, 1)
+            )
+        references = [
+            hit.title if hit.kind == "source" else f"[[{hit.title}]]" for hit in evidence
+        ]
+        body += "\n\n## 材料来源\n\n" + "\n".join(
+            f"- [{i}] {label}" for i, label in enumerate(references, 1)
+        )
+        self._patch(workspace, task["id"], stage="保存研究页", progress=85)
+        path = workspace.write_page(
+            "query", topic[:60], body, tags=["本地研究"],
+            sources=sorted({name for hit in evidence for name in hit.sources}),
+            related=[hit.title for hit in evidence if hit.kind == "page"],
+            slug=safe_slug(topic)[:64] + "-" + task["id"],
+        )
+        workspace.rebuild_index()
+        workspace.rebuild_overview()
+        workspace.append_log("research", topic[:60], f"本地研究 · 采用 {len(evidence)} 份材料")
+        self._index_page(workspace, path)
+        steps[1]["status"] = "done"
+        self._patch(workspace, task["id"], stage="已完成", progress=100, steps=steps,
+                    status="completed", pagePath=path, content=body)
+
     def _plan_queries(self, workspace: WikiWorkspace, topic: str, seeds: list[str]) -> list[str]:
         queries: list[str] = []
         if self.llm.available():
@@ -326,8 +452,6 @@ class DeepResearchService:
         return deduped[:MAX_QUERIES]
 
     def _internal_context(self, workspace: WikiWorkspace, topic: str) -> str:
-        from .search import WikiSearcher
-
         try:
             hits = WikiSearcher(workspace).search(topic, limit=4, expand=False)
         except Exception:  # noqa: BLE001
@@ -342,17 +466,17 @@ class DeepResearchService:
     # ------------------------------------------------------------------
     def _search(self, query: str) -> list[dict[str, Any]]:
         provider = (self.settings.search_provider or "none").lower()
-        if provider == "tavily" and self.settings.tavily_api_key:
+        if provider in {"auto", "tavily"} and self.settings.tavily_api_key:
             return self._search_tavily(query)
-        if provider == "serpapi" and self.settings.serpapi_api_key:
+        if provider in {"auto", "serpapi"} and self.settings.serpapi_api_key:
             return self._search_serpapi(query)
         if provider == "searxng" and self.settings.searxng_url:
             return self._search_searxng(query)
-        if provider in {"duckduckgo", "ddg", "auto", "none"}:
+        if provider in {"duckduckgo", "ddg", "auto"}:
             try:
                 return self._search_duckduckgo(query)
             except Exception as exc:  # noqa: BLE001
-                raise SearchError(f"DuckDuckGo 检索失败：{exc}") from exc
+                raise SearchError("DuckDuckGo 检索失败，请检查网络连接") from exc
         raise SearchError(f"检索服务未配置（当前 SEARCH_PROVIDER={provider}）")
 
     def _search_tavily(self, query: str) -> list[dict[str, Any]]:
@@ -412,7 +536,7 @@ class DeepResearchService:
     def _search_duckduckgo(self, query: str) -> list[dict[str, Any]]:
         from bs4 import BeautifulSoup
 
-        with httpx.Client(timeout=30, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
+        with httpx.Client(timeout=self.settings.url_timeout_seconds, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
             response = client.post("https://html.duckduckgo.com/html/", data={"q": query})
             response.raise_for_status()
             html = response.text
@@ -504,7 +628,7 @@ class DeepResearchService:
                 "你在为一个研究型 wiki 撰写一份研究页。",
                 "",
                 "## 要求",
-                "- 只使用下面给出的网页材料，不得补充外部知识；材料不足就明确写「证据不足」",
+                "- 只使用下面给出的编号材料，不得补充外部知识；材料不足就明确写「证据不足」",
                 "- 每一个关键结论后用 [编号] 标注来源，编号对应下面的材料编号",
                 "- 结构：一句话结论 / 主要发现（分点）/ 证据强度与口径 / 分歧与反例 / 知识缺口 / 下一步验证动作",
                 "- 使用简体中文；专有名词、机构名、模型名保留原文",
@@ -516,7 +640,7 @@ class DeepResearchService:
                 "## 知识库内部上下文",
                 internal or "（无）",
                 "",
-                "## 网页材料",
+                "## 编号材料",
                 "\n\n".join(blocks)[:26000],
                 "",
                 "只输出研究页正文（Markdown），不要 frontmatter，不要代码围栏包裹全文。",
@@ -605,10 +729,11 @@ class DeepResearchService:
         topic: str,
         content: str,
         documents: list[dict[str, Any]],
+        archived: list[str],
     ) -> str:
         title = topic if len(topic) <= 60 else topic[:58] + "…"
-        slug = safe_slug(title)
-        sources = [f"web:{urlparse(doc['url']).netloc}" for doc in documents]
+        slug = safe_slug(title)[:64] + "-" + uuid.uuid4().hex[:10]
+        sources = [path.split("/")[-1] for path in archived] or [doc["url"] for doc in documents]
         return workspace.write_page(
             "query",
             title,
@@ -626,7 +751,7 @@ class DeepResearchService:
     ) -> list[str]:
         """把网页正文存成 raw/sources 下的 markdown，交给统一摄取流程编译。"""
         archived: list[str] = []
-        prefix = safe_slug(topic)[:40]
+        prefix = safe_slug(topic)[:36] + "-" + uuid.uuid4().hex[:8]
         for index, doc in enumerate(documents, start=1):
             name = f"web-{prefix}-{index}.md"
             relative = f"raw/sources/{name}"

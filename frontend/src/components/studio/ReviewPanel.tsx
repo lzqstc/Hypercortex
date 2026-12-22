@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react'
-import { useFeedback } from '@/components/Feedback'
+import { useFeedback } from '@/components/useFeedback'
 import { wikiApi, type LintResult, type ReviewItem } from './wikiApi'
-import { EmptyState, Meter, PanelHead, Tag, shortPath } from './ui'
+import { EmptyState, Meter, PanelHead, Tag } from './ui'
+import { shortPath } from './format'
 
 interface Props {
+  lintOnly: boolean
   projectId: string
   lint: LintResult | null
   reviews: ReviewItem[]
@@ -20,7 +22,7 @@ const REVIEW_LABELS: Record<string, string> = {
   suggestion: '建议',
 }
 
-const ReviewPanel = ({ projectId, lint, reviews, loading, onRefresh, onOpenPage, onResearch }: Props) => {
+const ReviewPanel = ({ lintOnly, projectId, lint, reviews, loading, onRefresh, onOpenPage, onResearch }: Props) => {
   const { notify, track } = useFeedback()
   const [busy, setBusy] = useState('')
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -60,11 +62,11 @@ const ReviewPanel = ({ projectId, lint, reviews, loading, onRefresh, onOpenPage,
   return (
     <div className="hc-studio__panel">
       <PanelHead
-        title="审阅与质检"
-        hint="LLM 只标记需要人判断的地方，不阻塞编译；质检保证结构长期可维护"
+        title={lintOnly ? "结构质检" : "人工审阅"}
+        hint={lintOnly ? "检查来源、断链、索引与页面格式。" : "处理编译中发现的矛盾、缺页和研究建议。"}
         actions={
           <>
-            {reviews.length ? (
+            {!lintOnly && reviews.length ? (
               <button
                 type="button"
                 className="hc-studio__btn is-ghost"
@@ -86,8 +88,8 @@ const ReviewPanel = ({ projectId, lint, reviews, loading, onRefresh, onOpenPage,
         }
       />
 
-      <div className="hc-studio__grid is-two">
-        <section className="hc-studio__card">
+      <div className="review-section">
+        {!lintOnly ? <section className="hc-studio__card">
           <header className="hc-studio__card-head">
             <h3>待审阅项</h3>
             <span className="hc-studio__muted">{reviews.length} 项</span>
@@ -172,9 +174,7 @@ const ReviewPanel = ({ projectId, lint, reviews, loading, onRefresh, onOpenPage,
               ))}
             </ul>
           )}
-        </section>
-
-        <section className="hc-studio__card">
+        </section> : <section className="hc-studio__card">
           <header className="hc-studio__card-head">
             <h3>结构质检</h3>
             <span className="hc-studio__muted">
@@ -239,7 +239,7 @@ const ReviewPanel = ({ projectId, lint, reviews, loading, onRefresh, onOpenPage,
               重建索引
             </button>
           </div>
-        </section>
+        </section>}
       </div>
 
       {!reviews.length && !groups.length && !loading ? (

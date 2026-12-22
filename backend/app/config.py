@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     app_name: str = "HyperCortex RAG API"
     app_version: str = "1.0.0"
     app_host: str = "0.0.0.0"
-    app_port: int = 8000
+    app_port: int = 8001
     log_level: str = "INFO"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 

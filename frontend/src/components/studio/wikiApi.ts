@@ -26,6 +26,7 @@ export interface QueueTask {
 }
 
 export interface WikiOverview {
+  searchProvider: string
   project: { id: string; name: string; path: string; exists: boolean }
   counts: {
     sources: number
@@ -182,19 +183,21 @@ export interface ChatAnswer {
 export interface ResearchStep {
   key: string
   label: string
-  status: 'pending' | 'running' | 'done'
+  status: 'pending' | 'running' | 'done' | 'error' | 'cancelled'
 }
 
 export interface ResearchSource {
+  path?: string
   index: number
   title: string
   url: string
 }
 
 export interface ResearchTask {
+  scope?: "web" | "local"
   id: string
   topic: string
-  status: 'running' | 'completed' | 'error'
+  status: 'running' | 'completed' | 'error' | 'cancelled'
   stage: string
   progress: number
   steps: ResearchStep[]
@@ -339,6 +342,12 @@ export const wikiApi = {
     request<{ ok: boolean }>(withProject('/api/wiki/rebuild', projectId), { method: 'POST' }),
   reset: (projectId: string) =>
     request<{ ok: boolean }>(withProject('/api/wiki/reset', projectId), { method: 'POST' }),
+  importZip: (projectId: string, file: File) => {
+    const form = new FormData()
+    form.append('project', projectId)
+    form.append('file', file)
+    return request<{ok: boolean}>('/api/wiki/import', {method:'POST', body:form})
+  },
   exportUrl: (projectId: string) => withProject('/api/wiki/export', projectId),
   pages: {
     list: (projectId: string) =>
@@ -412,14 +421,17 @@ export const wikiApi = {
       body: JSON.stringify({ question, answer, citations }),
     }),
   research: {
+    cancel: (projectId: string, id: string) =>
+      request<{ok: boolean}>(withProject('/api/wiki/research/' + encodeURIComponent(id) + '/cancel', projectId), {method:'POST'}),
     list: (projectId: string) => request<{ items: ResearchTask[] }>(withProject('/api/wiki/research', projectId)),
-    start: (projectId: string, topic: string, options?: { seedPages?: string[]; autoIngest?: boolean }) =>
+    start: (projectId: string, topic: string, options?: { seedPages?: string[]; autoIngest?: boolean; scope?: 'web' | 'local' }) =>
       request<{ item: ResearchTask }>(withProject('/api/wiki/research', projectId), {
         method: 'POST',
         body: JSON.stringify({
           topic,
           seedPages: options?.seedPages ?? [],
           autoIngest: options?.autoIngest ?? true,
+          scope: options?.scope ?? 'web',
         }),
       }),
     get: (projectId: string, id: string) =>

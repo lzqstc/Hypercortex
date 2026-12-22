@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useFeedback } from '@/components/Feedback'
+import { BookOpen, BriefcaseBusiness, Folder, Microscope } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { useFeedback } from '@/components/useFeedback'
 import { wikiApi, type QueueTask, type WikiOverview } from './wikiApi'
-import { EmptyState, Meter, PanelHead, STATUS_LABELS, Tag, formatTime } from './ui'
+import { EmptyState, Meter, PanelHead, Tag } from './ui'
+import { STATUS_LABELS, formatTime } from './format'
 
 interface Props {
   projectId: string
@@ -14,7 +16,8 @@ interface Props {
   queue: QueueTask[]
 }
 
-const STEPS = ['导入资料', '两步编译', '审阅补漏', '图谱连接', '研究缺口']
+const templateIcons: Record<string, typeof Folder> = { research: Microscope, business: BriefcaseBusiness, reading: BookOpen }
+
 
 const OverviewPanel = ({
   projectId,
@@ -27,18 +30,16 @@ const OverviewPanel = ({
   queue,
 }: Props) => {
   const { track } = useFeedback()
-  const [purpose, setPurpose] = useState('')
+  const [draft, setPurpose] = useState<string>()
+  const purpose = draft ?? overview?.purpose ?? ''
   const [template, setTemplate] = useState('research')
   const [busy, setBusy] = useState('')
 
-  useEffect(() => {
-    setPurpose(overview?.purpose || '')
-  }, [overview?.purpose])
 
   const running = queue.filter((task) => task.status === 'running')
   const pending = queue.filter((task) => task.status === 'queued')
   const failed = queue.filter((task) => task.status === 'error')
-  const done = queue.filter((task) => task.status === 'done').slice(0, 4)
+  const done = queue.filter((task) => task.status === 'done').slice(-4).reverse()
 
   const counts = overview?.counts
   const exists = overview?.project.exists ?? false
@@ -77,24 +78,26 @@ const OverviewPanel = ({
             <code>schema.md</code>（页面规则）与 <code>raw/sources</code>（不可变原件）三层结构。
           </p>
           <div className="hc-studio__templates">
-            {templates.map((item) => (
+            {templates.map((item) => {
+              const Icon = templateIcons[item.id] || Folder
+              return (
               <button
                 key={item.id}
                 type="button"
                 className={`hc-studio__template${template === item.id ? ' is-active' : ''}`}
                 onClick={() => setTemplate(item.id)}
               >
-                <span className="hc-studio__template-icon">{item.icon}</span>
+                <span className="hc-studio__template-icon"><Icon /></span>
                 <span className="hc-studio__template-name">{item.name}</span>
                 <span className="hc-studio__template-desc">{item.description}</span>
               </button>
-            ))}
+            )})}
           </div>
           <button
             type="button"
             className="hc-studio__btn is-primary"
             disabled={busy === 'init'}
-            onClick={() => onInit(template)}
+            onClick={() => {setBusy("init"); void Promise.resolve(onInit(template)).finally(() => setBusy(""))}}
           >
             {busy === 'init' ? '初始化中…' : '初始化工作区'}
           </button>
@@ -142,23 +145,6 @@ const OverviewPanel = ({
         ))}
       </div>
 
-      <div className="hc-studio__flow">
-        {STEPS.map((step, index) => {
-          const active =
-            (index === 0 && (counts?.sources ?? 0) > 0) ||
-            (index === 1 && (counts?.pages ?? 0) > 0) ||
-            (index === 2 && (counts?.reviews ?? 0) === 0 && (counts?.pages ?? 0) > 0) ||
-            (index === 3 && (overview?.byType?.length ?? 0) > 2) ||
-            (index === 4 && (counts?.pages ?? 0) > 6)
-          return (
-            <div key={step} className={`hc-studio__flow-step${active ? ' is-active' : ''}`}>
-              <span className="hc-studio__flow-index">{index + 1}</span>
-              <span>{step}</span>
-            </div>
-          )
-        })}
-      </div>
-
       <div className="hc-studio__grid">
         <section className="hc-studio__card">
           <header className="hc-studio__card-head">
@@ -171,7 +157,7 @@ const OverviewPanel = ({
             <p className="hc-studio__muted hc-studio__card-empty">还没有编译任务。导入资料后会自动排队。</p>
           ) : (
             <ul className="hc-studio__queue">
-              {queue.slice(0, 8).map((task) => (
+              {[...running, ...pending, ...queue.filter(task => !["running", "queued"].includes(task.status)).reverse()].map((task) => (
                 <li key={task.id} className={`hc-studio__queue-item is-${task.status}`}>
                   <div className="hc-studio__queue-main">
                     <span className="hc-studio__queue-name" title={task.sourceName}>
@@ -195,7 +181,7 @@ const OverviewPanel = ({
                         重试
                       </button>
                     ) : null}
-                    {task.status === 'running' || task.status === 'queued' ? (
+                    {(task.status === 'running' && task.stage !== '写入页面') || task.status === 'queued' ? (
                       <button
                         type="button"
                         className="hc-studio__link"
@@ -218,7 +204,7 @@ const OverviewPanel = ({
           </header>
           <textarea
             className="hc-studio__textarea"
-            value={purpose}
+            aria-label="研究意图" value={purpose}
             rows={9}
             onChange={(event) => setPurpose(event.target.value)}
             placeholder="这个知识库为什么存在？要回答哪些核心问题？范围与质量底线是什么？"

@@ -1,26 +1,15 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 
-type Tone = 'info' | 'success' | 'error'
+import { FeedbackContext, type Tone, type TrackOptions } from './useFeedback'
 
 interface ToastItem {
   id: number
   message: string
   tone: Tone
+  modal: Element | null
 }
-
-interface TrackOptions {
-  loading?: string
-  success?: string
-  error?: string
-}
-
-interface FeedbackContextValue {
-  notify: (message: string, tone?: Tone) => void
-  track: <T>(task: () => Promise<T>, options?: TrackOptions) => Promise<T | null>
-}
-
-const FeedbackContext = createContext<FeedbackContextValue | null>(null)
 
 export const FeedbackProvider = ({ children }: { children: ReactNode }) => {
   const [toasts, setToasts] = useState<ToastItem[]>([])
@@ -29,7 +18,8 @@ export const FeedbackProvider = ({ children }: { children: ReactNode }) => {
 
   const notify = useCallback((message: string, tone: Tone = 'info') => {
     const id = ++nextId.current
-    setToasts((current) => [...current.slice(-3), { id, message, tone }])
+    const modal = tone === 'error' ? Array.from(document.querySelectorAll('dialog[open]')).at(-1) || null : null
+    setToasts((current) => [...current.slice(-3), { id, message, tone, modal }])
     window.setTimeout(() => {
       setToasts((current) => current.filter((toast) => toast.id !== id))
     }, 2800)
@@ -61,21 +51,18 @@ export const FeedbackProvider = ({ children }: { children: ReactNode }) => {
       {children}
       {pending > 0 && <div className="hc-progress-bar" />}
       <div className="hc-toast-viewport" aria-live="polite" aria-atomic="false">
-        {toasts.map((toast) => (
-          <div key={toast.id} className={`hc-toast hc-toast--${toast.tone}`} role="status">
-            <span className="hc-toast__dot" />
-            <span>{toast.message}</span>
-          </div>
-        ))}
+        {toasts.map((toast) => {
+          const item = (
+            <div key={toast.id} className={`hc-toast hc-toast--${toast.tone}`} role="status">
+              <span className="hc-toast__dot" />
+              <span>{toast.message}</span>
+            </div>
+          )
+          return toast.modal?.isConnected
+            ? createPortal(<div className="hc-toast-viewport">{item}</div>, toast.modal, toast.id)
+            : item
+        })}
       </div>
     </FeedbackContext.Provider>
   )
-}
-
-export const useFeedback = () => {
-  const context = useContext(FeedbackContext)
-  if (!context) {
-    throw new Error('useFeedback 必须在 FeedbackProvider 中使用')
-  }
-  return context
 }

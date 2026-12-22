@@ -14,6 +14,11 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..config import get_settings
+from ..services.embeddings import EmbeddingService
+from .vectors import PageVectorIndex
+from .ingest import document_payload
+from ..services.parsers import ParserError
 from .graph import WikiGraph
 from .store import PageRecord, WikiWorkspace
 
@@ -176,8 +181,9 @@ def _snippet(text: str, tokens: list[str], width: int = 220) -> str:
 
 
 class WikiSearcher:
-    def __init__(self, workspace: WikiWorkspace):
+    def __init__(self, workspace: WikiWorkspace, embeddings: EmbeddingService | None = None):
         self.workspace = workspace
+        self.embeddings = embeddings
 
     def _page_index(self, records: list[PageRecord]) -> tuple[dict[str, Counter], dict[str, float]]:
         df: Counter = Counter()
@@ -198,12 +204,13 @@ class WikiSearcher:
         limit: int = 8,
         graph: WikiGraph | None = None,
         include_sources: bool = True,
+        sources_only: bool = False,
         expand: bool = True,
     ) -> list[SearchHit]:
         tokens = tokenize(query)
         if not tokens:
             return []
-        records = [record for record in self.workspace.page_records() if record.name not in {"index", "log", "overview"}]
+        records = [] if sources_only else [record for record in self.workspace.page_records() if record.name not in {"index", "log", "overview"}]
         bags, idf = self._page_index(records)
         max_score = 0.0
         hits: dict[str, SearchHit] = {}
@@ -242,15 +249,26 @@ class WikiSearcher:
                 sources=record.sources,
             )
 
+        if records and self.embeddings and self.workspace.settings().get("vectorSearch", True):
+            index = PageVectorIndex(self.workspace, self.embeddings)
+            by_path = {record.path: record for record in records}
+            for path, similarity in index.search(query, limit):
+                if similarity < 0.45 or path not in by_path:
+                    continue
+                record = by_path[path]
+                hit = hits.setdefault(path, SearchHit(
+                    kind="page", id=record.name, title=record.title, path=path, type=record.type,
+                    score=0, snippet=_snippet(record.body, tokens), content=record.body, sources=record.sources,
+                ))
+                hit.score += similarity * 4
+                hit.reasons.append("语义相关")
         if include_sources:
             for path in self.workspace.source_files():
                 try:
-                    text = path.read_text(encoding="utf-8", errors="ignore")
-                except OSError:
+                    text, _ = document_payload(self.workspace, path.relative_to(self.workspace.root).as_posix(), get_settings())
+                except (OSError, ValueError, RuntimeError, ParserError):
                     continue
-                if path.suffix.lower() not in {".md", ".txt", ".markdown", ".csv", ".json"}:
-                    continue
-                bag = Counter(tokenize(text[:200000]))
+                bag = Counter(tokenize(path.name + " " + text[:200000]))
                 score = 0.0
                 for token in set(tokens):
                     count = bag.get(token, 0)
@@ -267,7 +285,8 @@ class WikiSearcher:
                     type="source-file",
                     score=score,
                     snippet=_snippet(text, tokens),
-                    content="",
+                    content=text,
+                    sources=[path.name],
                     reasons=["原始资料命中"],
                 )
 
@@ -300,6 +319,8 @@ class WikiSearcher:
                     )
             ranked = sorted(ranked + extra, key=lambda item: item.score, reverse=True)
 
+        ranked = ranked[:limit]
+        max_score = ranked[0].score if ranked else 0
         if max_score > 0:
             for hit in ranked:
                 hit.score = round(hit.score / max_score, 3)
@@ -326,7 +347,9 @@ class WikiSearcher:
             allowance = min(len(body), max(600, remaining - 400))
             if allowance <= 0:
                 break
-            snippet = body[:allowance]
+            anchor = body.find(hit.snippet[:35]) if hit.snippet else 0
+            start = max(0, anchor - allowance // 4)
+            snippet = body[start:start + allowance]
             header = f"[{index}] {hit.title}（{hit.type or hit.kind}）路径：{hit.path}"
             block = f"{header}\n{snippet}"
             blocks.append(block)

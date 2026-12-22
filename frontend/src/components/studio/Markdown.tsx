@@ -12,9 +12,10 @@ interface Props {
   onWikiLink?: (title: string) => void
   onExternal?: (url: string) => void
   compact?: boolean
+  onCitation?: (index: number) => void
 }
 
-const INLINE_RE = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\$[^$\n]+\$)/g
+const INLINE_RE = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[\d{1,3}\]|\$[^$\n]+\$)/g
 
 const renderInline = (text: string, props: Props, keyPrefix: string): ReactNode[] => {
   const nodes: ReactNode[] = []
@@ -46,15 +47,21 @@ const renderInline = (text: string, props: Props, keyPrefix: string): ReactNode[
           {label}
         </button>,
       )
+    } else if (/^\[\d+\]$/.test(raw) && props.onCitation) {
+      const number = Number(raw.slice(1, -1))
+      nodes.push(
+        <button key={key} type="button" className="hc-md__wiki" title={'查看引用 ' + number}
+          onClick={() => props.onCitation?.(number)}>{raw}</button>,
+      )
     } else if (raw.startsWith('[')) {
       const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(raw)
-      if (linkMatch) {
+      if (linkMatch && /^https?:\/\//i.test(linkMatch[2])) {
         nodes.push(
           <button
             key={key}
             type="button"
             className="hc-md__link"
-            onClick={() => props.onExternal?.(linkMatch[2])}
+            onClick={() => props.onExternal ? props.onExternal(linkMatch[2]) : window.open(linkMatch[2], '_blank', 'noopener,noreferrer')}
             title={linkMatch[2]}
           >
             {linkMatch[1]}
@@ -86,8 +93,9 @@ const splitRow = (line: string) =>
     .split('|')
     .map((cell) => cell.trim())
 
-export default function Markdown({ content, onWikiLink, onExternal, compact }: Props) {
-  const lines = (content || '').replace(/\r\n/g, '\n').split('\n')
+export default function Markdown(props: Props) {
+  const { content, compact } = props
+  const lines = (content || '').replace(/^<!-- (?:evidence:[a-f0-9]+|\/evidence) -->$/gm, '').replace(/\r\n/g, '\n').split('\n')
   const blocks: ReactNode[] = []
   let index = 0
   let key = 0
@@ -126,19 +134,19 @@ export default function Markdown({ content, onWikiLink, onExternal, compact }: P
       blocks.push(
         level === 1 ? (
           <h1 key={key++} className={className}>
-            {renderInline(text, { content, onWikiLink, onExternal }, `h${key}`)}
+            {renderInline(text, props, `h${key}`)}
           </h1>
         ) : level === 2 ? (
           <h2 key={key++} className={className}>
-            {renderInline(text, { content, onWikiLink, onExternal }, `h${key}`)}
+            {renderInline(text, props, `h${key}`)}
           </h2>
         ) : level === 3 ? (
           <h3 key={key++} className={className}>
-            {renderInline(text, { content, onWikiLink, onExternal }, `h${key}`)}
+            {renderInline(text, props, `h${key}`)}
           </h3>
         ) : (
           <h4 key={key++} className={className}>
-            {renderInline(text, { content, onWikiLink, onExternal }, `h${key}`)}
+            {renderInline(text, props, `h${key}`)}
           </h4>
         ),
       )
@@ -160,7 +168,7 @@ export default function Markdown({ content, onWikiLink, onExternal, compact }: P
       }
       blocks.push(
         <blockquote key={key++} className="hc-md__quote">
-          {renderInline(quote.join(' '), { content, onWikiLink, onExternal }, `q${key}`)}
+          {renderInline(quote.join(' '), props, `q${key}`)}
         </blockquote>,
       )
       continue
@@ -180,7 +188,7 @@ export default function Markdown({ content, onWikiLink, onExternal, compact }: P
             <thead>
               <tr>
                 {header.map((cell, cellIndex) => (
-                  <th key={cellIndex}>{renderInline(cell, { content, onWikiLink, onExternal }, `th${cellIndex}`)}</th>
+                  <th key={cellIndex}>{renderInline(cell, props, `th${cellIndex}`)}</th>
                 ))}
               </tr>
             </thead>
@@ -188,7 +196,7 @@ export default function Markdown({ content, onWikiLink, onExternal, compact }: P
               {rows.map((row, rowIndex) => (
                 <tr key={rowIndex}>
                   {row.map((cell, cellIndex) => (
-                    <td key={cellIndex}>{renderInline(cell, { content, onWikiLink, onExternal }, `td${rowIndex}-${cellIndex}`)}</td>
+                    <td key={cellIndex}>{renderInline(cell, props, `td${rowIndex}-${cellIndex}`)}</td>
                   ))}
                 </tr>
               ))}
@@ -207,7 +215,7 @@ export default function Markdown({ content, onWikiLink, onExternal, compact }: P
         index += 1
       }
       const children = items.map((item, itemIndex) => (
-        <li key={itemIndex}>{renderInline(item, { content, onWikiLink, onExternal }, `li${key}-${itemIndex}`)}</li>
+        <li key={itemIndex}>{renderInline(item, props, `li${key}-${itemIndex}`)}</li>
       ))
       blocks.push(
         ordered ? (
@@ -238,7 +246,7 @@ export default function Markdown({ content, onWikiLink, onExternal, compact }: P
     }
     blocks.push(
       <p key={key++} className="hc-md__p">
-        {renderInline(paragraph.join(' '), { content, onWikiLink, onExternal }, `p${key}`)}
+        {renderInline(paragraph.join(' '), props, `p${key}`)}
       </p>,
     )
   }

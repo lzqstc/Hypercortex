@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import threading
+from functools import lru_cache
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -255,6 +256,11 @@ class PageRecord:
         }
 
 
+@lru_cache(maxsize=None)
+def _workspace_lock(root: Path):
+    return threading.RLock()
+
+
 class WikiWorkspace:
     """单个项目的 Wiki 工作区（每个知识库一份，落在 data/wiki/<project_id>）。"""
 
@@ -262,7 +268,8 @@ class WikiWorkspace:
         self.root = root
         self.project_id = project_id
         self.project_name = project_name or project_id
-        self._lock = threading.RLock()
+        self._lock = _workspace_lock(root.resolve())
+        self.lock = self._lock
 
     # ------------------------------------------------------------------
     # 基础 IO
@@ -315,7 +322,7 @@ class WikiWorkspace:
             self._ensure_state_file("queue.json", [])
             self._ensure_state_file("research.json", [])
             self._ensure_state_file("ingest-cache.json", {"entries": {}})
-            self._ensure_state_file("settings.json", {})
+            self._ensure_state_file("settings.json", {"template": template.id})
             # 与 Obsidian 兼容：wiki 目录可直接作为 vault 打开
             obsidian = self.root / ".obsidian"
             if not (obsidian / "app.json").is_file():
@@ -333,7 +340,7 @@ class WikiWorkspace:
     @staticmethod
     def atomic_write(target: Path, content: str) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
-        temp = target.with_name(target.name + f".tmp{os.getpid()}")
+        temp = target.with_name(target.name + f".tmp{os.getpid()}-{threading.get_ident()}")
         temp.write_text(content, encoding="utf-8", newline="\n")
         temp.replace(target)
 
@@ -417,7 +424,7 @@ class WikiWorkspace:
 
     def page_record(self, relative: str) -> PageRecord:
         path = self.path(relative)
-        if not path.is_file():
+        if not path.is_file() or self.wiki_dir.resolve() not in path.parents or path.suffix != ".md":
             raise FileNotFoundError(relative)
         text = path.read_text(encoding="utf-8", errors="ignore")
         meta, body = parse_frontmatter(text)
@@ -509,7 +516,9 @@ class WikiWorkspace:
 
     def delete_page(self, relative: str) -> bool:
         target = self.path(relative)
-        if not target.is_file():
+        if not target.is_file() or self.wiki_dir.resolve() not in target.parents or target.suffix != ".md":
+            return False
+        if target.relative_to(self.root).as_posix() in SYSTEM_PAGES:
             return False
         target.unlink()
         return True
@@ -557,7 +566,9 @@ class WikiWorkspace:
         for path in self.source_files():
             stat = path.stat()
             entry = cache.get(path.name) or {}
-            page = summary_pages.get(path.stem)
+            page = summary_pages.get(path.stem) or next(
+                (record for record in summary_pages.values() if path.name in record.sources), None
+            )
             items.append(
                 {
                     "name": path.name,
@@ -775,7 +786,7 @@ class WikiWorkspace:
     def delete_source(self, relative: str) -> dict[str, Any]:
         """删除来源并级联清理：来源摘要页、其他页 sources 引用、index/log/overview。"""
         target = self.path(relative)
-        if not target.is_file():
+        if not target.is_file() or self.sources_dir.resolve() not in target.parents:
             raise FileNotFoundError(relative)
         name = target.name
         stem = target.stem
@@ -800,7 +811,9 @@ class WikiWorkspace:
             meta = dict(record.meta)
             meta["sources"] = remaining
             meta["updated"] = today()
-            self.write_text(record.path, build_frontmatter(meta) + "\n" + normalize_body(record.body))
+            marker = re.escape(f"<!-- evidence:{sha256_text(name)} -->")
+            body = re.sub(marker + ".*?<!-- /evidence -->", "", record.body, flags=re.S)
+            self.write_text(record.path, build_frontmatter(meta) + "\n" + normalize_body(body))
             touched_pages.append(record.path)
 
         self.rebuild_index()
@@ -814,6 +827,7 @@ class WikiWorkspace:
                 continue
             path.unlink(missing_ok=True)
         self.write_json(".llm-wiki/ingest-cache.json", {"entries": {}})
+        self.write_json(".llm-wiki/vectors.json", {"entries": {}})
         self.rebuild_index()
         self.rebuild_overview()
 
@@ -841,12 +855,15 @@ def workspace_for(settings: Settings, project_id: str, project_name: str = "") -
 
 def copy_source_file(workspace: WikiWorkspace, source: Path, filename: str | None = None) -> str:
     """把原始文件放入 raw/sources，重名时自动加序号，返回相对路径。"""
-    name = (filename or source.name).strip() or source.name
+    name = Path((filename or source.name).replace("\\", "/")).name.strip() or source.name
     destination = workspace.sources_dir / name
     if destination.exists() and destination.resolve() != source.resolve():
         stem, suffix = destination.stem, destination.suffix
+        digest = sha256_file(source)
         index = 2
         while destination.exists():
+            if destination.is_file() and sha256_file(destination) == digest:
+                return destination.relative_to(workspace.root).as_posix()
             destination = workspace.sources_dir / f"{stem}-{index}{suffix}"
             index += 1
     destination.parent.mkdir(parents=True, exist_ok=True)

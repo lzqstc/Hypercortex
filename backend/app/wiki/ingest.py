@@ -38,6 +38,7 @@ from .store import (
     parse_frontmatter,
     safe_slug,
     sha256_text,
+    copy_source_file,
     today,
     utcnow,
 )
@@ -375,6 +376,8 @@ def split_long_source(text: str, target: int = CHUNK_TARGET, overlap: int = CHUN
 def document_payload(workspace: WikiWorkspace, relative: str, settings: Settings) -> tuple[str, str]:
     """读取来源正文。文本类直接读，其他格式复用已有解析器。"""
     path = workspace.path(relative)
+    if workspace.sources_dir.resolve() not in path.parents:
+        raise ParserError("请选择原始资料文件")
     name = path.name
     text_exts = {".md", ".markdown", ".txt", ".csv", ".json", ".html", ".htm"}
     if path.suffix.lower() in text_exts:
@@ -745,7 +748,7 @@ class IngestService:
         self._worker: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._wake = asyncio.Event()
-        self._inflight: set[str] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._lock = threading.RLock()
 
     # -- 生命周期 ------------------------------------------------------
@@ -757,6 +760,16 @@ class IngestService:
         if self._worker and not self._worker.done():
             return
         self._stop.clear()
+        self._loop = asyncio.get_running_loop()
+        for workspace in self._workspaces.values():
+            if not workspace.exists():
+                continue
+            tasks = workspace.queue()
+            interrupted = [item for item in tasks if item.get("status") == "running"]
+            for item in interrupted:
+                item.update(status="queued", stage="恢复排队", updatedAt=utcnow())
+            if interrupted:
+                workspace.save_queue(tasks)
         self._worker = asyncio.create_task(self._run(), name="wiki-ingest-worker")
         logger.info("Wiki ingest worker started")
 
@@ -773,7 +786,27 @@ class IngestService:
         logger.info("Wiki ingest worker stopped")
 
     def wake(self) -> None:
-        self._wake.set()
+        if self._loop and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._wake.set)
+
+    def import_documents(self, workspace: WikiWorkspace, documents: list[dict[str, Any]]) -> dict[str, Any]:
+        saved, missing = [], []
+        with workspace.lock:
+            for document in documents:
+                source = Path(document.get("stored_path") or "")
+                if not source.is_file() or document.get("status") != "completed":
+                    missing.append(document["filename"])
+                    continue
+                name = document["filename"]
+                if document.get("kind") == "url":
+                    name = safe_slug(name) + ".md"
+                saved.append(copy_source_file(workspace, source, name))
+        return {"items": saved, "missing": missing, "tasks": self.auto_enqueue(workspace, saved)}
+
+    def auto_enqueue(self, workspace: WikiWorkspace, paths: list[str]) -> list[dict[str, Any]]:
+        if not paths or not workspace.settings().get("autoIngest", True):
+            return []
+        return self.enqueue(workspace, paths)
 
     # -- 队列 ----------------------------------------------------------
     def queue(self, project_id: str) -> list[dict[str, Any]]:
@@ -783,6 +816,10 @@ class IngestService:
         return workspace.queue()
 
     def enqueue(self, workspace: WikiWorkspace, source_paths: list[str], *, force: bool = False) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._enqueue(workspace, source_paths, force=force)
+
+    def _enqueue(self, workspace: WikiWorkspace, source_paths: list[str], *, force: bool) -> list[dict[str, Any]]:
         self.register(workspace)
         workspace.ensure()
         existing = workspace.queue()
@@ -817,6 +854,10 @@ class IngestService:
         return created
 
     def cancel(self, project_id: str, task_id: str) -> bool:
+        with self._lock:
+            return self._cancel(project_id, task_id)
+
+    def _cancel(self, project_id: str, task_id: str) -> bool:
         workspace = self._workspaces.get(project_id)
         if not workspace:
             return False
@@ -824,6 +865,8 @@ class IngestService:
         changed = False
         for item in queue:
             if item.get("id") == task_id and item.get("status") in {"queued", "running"}:
+                if item.get("stage") == "写入页面":
+                    return False
                 item["status"] = "cancelled"
                 item["stage"] = "已取消"
                 item["updatedAt"] = utcnow()
@@ -833,6 +876,10 @@ class IngestService:
         return changed
 
     def retry(self, project_id: str, task_id: str) -> bool:
+        with self._lock:
+            return self._retry(project_id, task_id)
+
+    def _retry(self, project_id: str, task_id: str) -> bool:
         workspace = self._workspaces.get(project_id)
         if not workspace:
             return False
@@ -855,6 +902,8 @@ class IngestService:
             queue = workspace.queue()
             for item in queue:
                 if item.get("id") == task_id:
+                    if item.get("status") == "cancelled":
+                        return
                     item.update(fields)
                     item["updatedAt"] = utcnow()
                     break
@@ -942,6 +991,8 @@ class IngestService:
             files, reviews, analysis = heuristic_compile(workspace, source_name, text)
 
         self._patch(workspace, task_id, stage="写入页面", detail=f"{len(files)} 个文件")
+        if not any(item.get("id") == task_id and item.get("status") == "running" for item in workspace.queue()):
+            return
         written = self._commit(workspace, source_name, files)
         workspace.add_reviews(reviews)
         workspace.rebuild_index()
@@ -986,6 +1037,7 @@ class IngestService:
         text: str,
         task_id: str,
     ) -> tuple[list[dict[str, str]], list[dict[str, Any]], str]:
+        llm = self.llm.with_model(workspace.settings().get("ingestModel"))
         chunks = split_long_source(text) if len(text) > MAX_SINGLE_PASS_CHARS else [text]
         digest = ""
         analyses: list[str] = []
@@ -1004,7 +1056,7 @@ class IngestService:
                 part=f"第 {index}/{len(chunks)} 片" if len(chunks) > 1 else "",
             )
             try:
-                result = self.llm.chat(
+                result = llm.chat(
                     [
                         {"role": "system", "content": ANALYSIS_SYSTEM},
                         {"role": "user", "content": prompt},
@@ -1025,7 +1077,7 @@ class IngestService:
 
         self._patch(workspace, task_id, stage="生成页面", detail="Step 2 / 2")
         prompt = build_generation_prompt(workspace, source_name, analysis, workspace.read_text("wiki/overview.md"))
-        raw = self.llm.chat(
+        raw = llm.chat(
             [
                 {"role": "system", "content": "你是 wiki 维护者。只输出 FILE / REVIEW 块，不要任何前言或解释。"},
                 {"role": "user", "content": prompt},
@@ -1059,11 +1111,33 @@ class IngestService:
             title = str(meta.get("title") or Path(relative).stem)
             if page_type in {"index", "log", "overview"} or Path(relative).name in {"index.md", "log.md", "overview.md"}:
                 continue
-            sources = meta.get("sources") if isinstance(meta.get("sources"), list) else []
-            if page_type == "source" and source_name not in sources:
-                sources = [*sources, source_name]
-            tags = meta.get("tags") if isinstance(meta.get("tags"), list) else []
-            related = meta.get("related") if isinstance(meta.get("related"), list) else []
+            previous, old_body = parse_frontmatter(workspace.read_text(relative))
+
+            def merge_values(key: str) -> list[str]:
+                values = []
+                for data in (previous, meta):
+                    if isinstance(data.get(key), list):
+                        values.extend(str(value) for value in data[key] if value)
+                return list(dict.fromkeys(values))
+
+            sources = merge_values("sources")
+            if source_name not in sources:
+                sources.append(source_name)
+            tags = merge_values("tags")
+            related = merge_values("related")
+            # 同一概念的证据按来源分节，重复编译只更新相应的一节。
+            if page_type != "source" and old_body.strip() and len(sources) > 1:
+                marker = f"<!-- evidence:{sha256_text(source_name)} -->"
+                end = "<!-- /evidence -->"
+                section = re.sub(r"\A\s*# [^\n]*\n+", "", body).strip()
+                addition = f"{marker}\n## 补充来源 · {source_name}\n\n{section}\n{end}"
+                if marker in old_body:
+                    pattern = re.escape(marker) + ".*?" + re.escape(end)
+                    body = re.sub(pattern, lambda _: addition, old_body, flags=re.S)
+                elif source_name == sources[0] and "<!-- evidence:" in old_body:
+                    body = body.rstrip() + "\n\n" + old_body[old_body.index("<!-- evidence:"):]
+                else:
+                    body = old_body.rstrip() + "\n\n" + addition
             front = build_frontmatter(
                 {
                     "type": page_type,
@@ -1071,7 +1145,7 @@ class IngestService:
                     "tags": tags,
                     "related": related,
                     "sources": sources,
-                    "created": str(meta.get("created") or today()),
+                    "created": str(previous.get("created") or meta.get("created") or today()),
                     "updated": today(),
                 }
             )

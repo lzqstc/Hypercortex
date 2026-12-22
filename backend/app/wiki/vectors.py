@@ -50,8 +50,10 @@ class PageVectorIndex:
         vector = self.embeddings.embed_documents([text[:6000]])
         if not vector:
             return
-        entries[relative] = {"hash": digest, "vector": self._encode(vector[0])}
-        self._save(data)
+        with self.workspace.lock:
+            data = self._load()
+            data["entries"][relative] = {"hash": digest, "vector": self._encode(vector[0])}
+            self._save(data)
 
     def upsert_page(self, relative: str) -> None:
         """按页面路径重建向量（手工编辑、问答回存后调用）。"""
@@ -59,10 +61,11 @@ class PageVectorIndex:
         self.upsert(record.path, f"{record.title}\n{record.body}")
 
     def remove(self, relative: str) -> None:
-        data = self._load()
-        if relative in data["entries"]:
-            data["entries"].pop(relative, None)
-            self._save(data)
+        with self.workspace.lock:
+            data = self._load()
+            if relative in data["entries"]:
+                data["entries"].pop(relative, None)
+                self._save(data)
 
     def search(self, query: str, limit: int = 10) -> list[tuple[str, float]]:
         data = self._load()

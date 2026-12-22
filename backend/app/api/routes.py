@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
+from ..wiki.store import workspace_for
 from ..models import (
     ChatRequest,
     CloudSyncRequest,
@@ -56,10 +57,18 @@ async def health(request: Request) -> dict[str, Any]:
 
 
 @router.get("/bootstrap")
-async def bootstrap(request: Request) -> dict[str, Any]:
+def bootstrap(request: Request) -> dict[str, Any]:
     state = _state(request)
+    projects = state.db.list_projects()
+    for project in projects:
+        workspace = workspace_for(state.settings, project["id"], project["name"])
+        project["documents"] = state.db.count_documents(project["id"])
+        project["pages"] = sum(
+            1 for path in workspace.wiki_dir.rglob("*.md")
+            if path.parent != workspace.wiki_dir or path.stem not in {"index", "log", "overview"}
+        )
     return {
-        "projects": state.db.list_projects(),
+        "projects": projects,
         "uploads": state.db.list_jobs(limit=20),
         "conversations": state.db.list_conversations(limit=20),
         "researches": state.db.list_researches(limit=20),
@@ -85,6 +94,7 @@ async def create_project(request: Request, payload: ProjectCreate) -> dict[str, 
         team=payload.team.strip() or "产品与体验中心",
         visibility=payload.visibility.strip() or "团队可见",
     )
+    project.update(documents=0, pages=0)
     state.db.add_notification("项目创建成功", f"{project['name']} 已创建，可以开始上传资料")
     return {"item": project}
 
@@ -94,6 +104,11 @@ async def delete_project(request: Request, project_id: str) -> dict[str, Any]:
     state = _state(request)
     if project_id == "default":
         raise HTTPException(status_code=400, detail="默认知识库不能删除")
+    workspace = workspace_for(state.settings, project_id)
+    if (any(job.get("status") in {"queued", "running"} for job in workspace.queue())
+            or any(task.get("status") == "running" for task in state.wiki_research.list_tasks(workspace))
+            or any(doc["status"] in {"queued", "processing"} for doc in state.db.list_documents(project_id))):
+        raise HTTPException(status_code=409, detail="请等待项目上传、编译和研究任务结束后再删除")
     if not state.db.delete_project(project_id):
         raise HTTPException(status_code=404, detail="项目不存在")
     return {"ok": True}
@@ -291,6 +306,19 @@ async def delete_document(request: Request, document_id: str) -> dict[str, Any]:
     return {"ok": True}
 
 
+@router.get("/conversations")
+def conversations(request: Request, project_id: str = "default") -> dict[str, Any]:
+    _project_or_404(request, project_id)
+    return {"items": _state(request).db.list_conversations(project_id, limit=200)}
+
+
+@router.delete("/conversations/{thread_id}")
+def delete_thread(request: Request, thread_id: str, project_id: str = "default") -> dict[str, bool]:
+    if not _state(request).db.delete_thread(project_id, thread_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return {"ok": True}
+
+
 @router.post("/chat")
 async def chat(request: Request, payload: ChatRequest) -> dict[str, Any]:
     state = _state(request)
@@ -305,6 +333,7 @@ async def chat(request: Request, payload: ChatRequest) -> dict[str, Any]:
         top_k=payload.top_k,
         include_citations=payload.include_citations,
         history=history,
+        thread_id=payload.thread_id,
     )
     return {"item": conversation}
 

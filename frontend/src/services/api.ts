@@ -5,6 +5,8 @@ export interface Project {
   team: string
   visibility: string
   createdAt: string
+  documents: number
+  pages: number
 }
 
 export interface UploadFile {
@@ -49,6 +51,7 @@ export interface ChatSource {
 }
 
 export interface ChatAnswer {
+  threadId: string
   id: string
   projectId?: string
   question: string
@@ -140,6 +143,10 @@ const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
 }
 
 export const api = {
+  history: (projectId: string) =>
+    request<{ items: ChatAnswer[] }>('/api/conversations?project_id=' + encodeURIComponent(projectId)),
+  removeConversation: (id: string, projectId: string) =>
+    request<{ ok: boolean }>('/api/conversations/' + encodeURIComponent(id) + '?project_id=' + encodeURIComponent(projectId), { method: 'DELETE' }),
   health: () => request<{ ok: boolean; service: string }>('/api/health'),
   bootstrap: () => request<BootstrapData>('/api/bootstrap'),
   projects: {
@@ -189,6 +196,7 @@ export const api = {
       question: string,
       options?: {
         projectId?: string
+        threadId?: string
         topK?: number
         citations?: boolean
         history?: { role: 'user' | 'assistant'; content: string }[]
@@ -199,6 +207,7 @@ export const api = {
         body: JSON.stringify({
           question,
           projectId: options?.projectId || 'default',
+          threadId: options?.threadId,
           topK: options?.topK || 6,
           citations: options?.citations ?? true,
           history: options?.history ?? [],

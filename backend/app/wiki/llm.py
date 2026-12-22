@@ -29,6 +29,11 @@ class LLMBridge:
         self.settings = settings
         self.provider = (settings.llm_provider or "none").lower().strip()
 
+    def with_model(self, name: str | None) -> LLMBridge:
+        if not name:
+            return self
+        return LLMBridge(self.settings.model_copy(update={"llm_model": name}))
+
     def available(self) -> bool:
         if self.provider in {"", "none", "off"}:
             return False

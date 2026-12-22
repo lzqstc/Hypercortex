@@ -1,6 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useFeedback } from '@/components/Feedback'
-import { wikiApi, type LintResult, type PageSummary, type QueueTask, type ResearchTask, type ReviewItem, type SourceItem, type WikiOverview } from './wikiApi'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useFeedback } from '@/components/useFeedback'
+import {
+  wikiApi,
+  type LintResult,
+  type PageSummary,
+  type QueueTask,
+  type ResearchTask,
+  type ReviewItem,
+  type SourceItem,
+  type WikiOverview,
+} from './wikiApi'
 import OverviewPanel from './OverviewPanel'
 import PagesPanel from './PagesPanel'
 import SourcesPanel from './SourcesPanel'
@@ -9,27 +18,47 @@ import SearchPanel from './SearchPanel'
 import ResearchPanel from './ResearchPanel'
 import ChatPanel from './ChatPanel'
 import ReviewPanel from './ReviewPanel'
-import { Spinner, Tag } from './ui'
-import '@/styles/studio.css'
+import { Spinner } from './ui'
+import {
+  Activity,
+  BookOpenText,
+  CircleCheckBig,
+  Files,
+  FlaskConical,
+  GitFork,
+  ListChecks,
+  RefreshCcw,
+  Search,
+  Settings2,
+} from 'lucide-react'
+import { useSearchParams } from 'react-router'
+import StudioSettings from './StudioSettings'
+import { Dialog } from '@/components/Dialog'
 
 interface Props {
-  projectId?: string
+  projectId: string
 }
 
-const TABS = [
-  { key: 'overview', label: '总览', icon: '◍' },
-  { key: 'pages', label: '知识页', icon: '▤' },
-  { key: 'sources', label: '来源', icon: '⬗' },
-  { key: 'graph', label: '图谱', icon: '◈' },
-  { key: 'search', label: '检索', icon: '⌕' },
-  { key: 'research', label: '研究', icon: '✦' },
-  { key: 'chat', label: '问答', icon: '◌' },
-  { key: 'reviews', label: '审阅', icon: '✓' },
+const tabs = [
+  { key: 'pages', label: '知识库', icon: BookOpenText },
+  { key: 'sources', label: '来源', icon: Files },
+  { key: 'search', label: '检索', icon: Search },
+  { key: 'graph', label: '图谱', icon: GitFork },
+  { key: 'lint', label: '质检', icon: ListChecks },
+  { key: 'reviews', label: '审阅', icon: CircleCheckBig },
+  { key: 'research', label: '深度研究', icon: FlaskConical },
+  { key: 'overview', label: '活动', icon: Activity },
+  { key: 'settings', label: '设置', icon: Settings2 },
 ]
 
 const KnowledgeStudio = ({ projectId = 'default' }: Props) => {
   const { notify } = useFeedback()
-  const [tab, setTab] = useState('overview')
+  const [params, setParams] = useSearchParams()
+  const tab = tabs.find((t) => t.key === params.get('tab'))?.key || 'pages'
+  const setTab = useCallback((name: string) => setParams({ tab: name }), [setParams])
+  const [source, setSource] = useState<{ name: string; content: string; chars: number }>()
+  const [error, setError] = useState('')
+  const version = useRef(0)
   const [overview, setOverview] = useState<WikiOverview | null>(null)
   const [pages, setPages] = useState<PageSummary[]>([])
   const [pageTypes, setPageTypes] = useState<{ type: string; label: string; count: number }[]>([])
@@ -42,20 +71,20 @@ const KnowledgeStudio = ({ projectId = 'default' }: Props) => {
   const [researchTopic, setResearchTopic] = useState('')
   const [loading, setLoading] = useState(true)
   const [graphKey, setGraphKey] = useState(0)
-  const pollRef = useRef<number | null>(null)
 
-  const load = useCallback(
-    async (quiet = false) => {
-      if (!quiet) setLoading(true)
-      try {
-        const [overviewData, pageData, sourceData, reviewData, lintData, researchData] = await Promise.all([
-          wikiApi.overview(projectId),
-          wikiApi.pages.list(projectId).catch(() => ({ items: [], types: [] })),
-          wikiApi.sources.list(projectId).catch(() => ({ project: { id: projectId, name: '', exists: false }, items: [] })),
-          wikiApi.reviews.list(projectId).catch(() => ({ items: [], total: 0 })),
-          wikiApi.lint(projectId).catch(() => null),
-          wikiApi.research.list(projectId).catch(() => ({ items: [] })),
-        ])
+  const load = useCallback(() => {
+    const id = ++version.current
+    return Promise.all([
+      wikiApi.overview(projectId),
+      wikiApi.pages.list(projectId),
+      wikiApi.sources.list(projectId),
+      wikiApi.reviews.list(projectId),
+      wikiApi.lint(projectId),
+      wikiApi.research.list(projectId),
+    ])
+      .then(([overviewData, pageData, sourceData, reviewData, lintData, researchData]) => {
+        if (id !== version.current) return
+        setError('')
         setOverview(overviewData)
         setPages(pageData.items)
         setPageTypes(pageData.types)
@@ -64,15 +93,14 @@ const KnowledgeStudio = ({ projectId = 'default' }: Props) => {
         setLint(lintData)
         setTasks(researchData.items)
         setGraphKey((value) => value + 1)
-      } catch (error) {
-        notify(error instanceof Error ? error.message : '读取工作区失败', 'error')
-        setOverview(null)
-      } finally {
-        setLoading(false)
-      }
-    },
-    [projectId, notify],
-  )
+      })
+      .catch((error) => {
+        if (id === version.current) setError(error instanceof Error ? error.message : '读取工作区失败')
+      })
+      .finally(() => {
+        if (id === version.current) setLoading(false)
+      })
+  }, [projectId])
 
   useEffect(() => {
     void load()
@@ -86,174 +114,208 @@ const KnowledgeStudio = ({ projectId = 'default' }: Props) => {
   }, [])
 
   const queue = overview?.queue || []
-  const activeQueue = useMemo(
-    () => queue.filter((task) => task.status === 'queued' || task.status === 'running'),
-    [queue],
-  )
-
+  const active = queue.filter((item) => item.status === 'running' || item.status === 'queued')
+  const polling = !!active.length || tasks.some((task) => task.status === 'running')
   useEffect(() => {
-    if (pollRef.current) {
-      window.clearInterval(pollRef.current)
-      pollRef.current = null
+    if (!polling) return
+    let closed = false
+    let timer: number
+    async function poll() {
+      await load()
+      if (!closed) timer = window.setTimeout(poll, 2400)
     }
-    if (!activeQueue.length) return
-    pollRef.current = window.setInterval(() => {
-      void load(true)
-    }, 2500)
+    timer = window.setTimeout(poll, 2000)
     return () => {
-      if (pollRef.current) window.clearInterval(pollRef.current)
+      closed = true
+      clearTimeout(timer)
     }
-  }, [activeQueue.length, load])
+  }, [polling, load])
 
   const init = async (template: string) => {
     try {
       await wikiApi.init(projectId, template)
       notify('工作区已初始化', 'success')
       await load()
-      setTab('sources')
+      if (tab === 'pages') setTab('sources')
     } catch (error) {
       notify(error instanceof Error ? error.message : '初始化失败', 'error')
     }
   }
 
-  const openPage = useCallback((path: string) => {
-    setSelectedPage(path)
-    setTab('pages')
-  }, [])
-
-  const openResearch = useCallback((topic: string) => {
-    setResearchTopic(topic)
-    setTab('research')
-  }, [])
-
-  const queuePill = activeQueue.length ? (
-    <span className="hc-studio__pill is-running">
-      <span className="hc-studio__pill-dot" />
-      {activeQueue[0].stage || '编译中'} · {activeQueue[0].sourceName.slice(0, 18)}
-    </span>
-  ) : (
-    <span className="hc-studio__pill is-idle">
-      {overview?.counts.queue ? `${overview.counts.queue} 个待处理` : '队列空闲'}
-    </span>
+  const openPage = useCallback(
+    (path: string) => {
+      if (path.startsWith('raw/sources/')) {
+        wikiApi.sources
+          .content(projectId, path)
+          .then(setSource)
+          .catch((e) => notify(e.message, 'error'))
+        return
+      }
+      setSelectedPage(path)
+      if (tab !== 'pages') setTab('pages')
+    },
+    [notify, projectId, setTab, tab],
   )
 
+  const openWikiLink = (title: string) => {
+    const page = pages.find((p) => p.title === title || p.name === title)
+    if (page) openPage(page.path)
+    else notify('没有找到「' + title + '」')
+  }
+
+  const openResearch = useCallback(
+    (topic: string) => {
+      setResearchTopic(topic)
+      setTab('research')
+      void load()
+    },
+    [load, setTab],
+  )
+
+  const refresh = useCallback(() => load(), [load])
+  const toolRail = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const rail = toolRail.current
+    if (rail && rail.scrollWidth > rail.clientWidth) {
+      rail.querySelector('[aria-current]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+    }
+  }, [tab, overview?.project.exists])
+  if (!overview && !error)
+    return (
+      <div className="waiting">
+        <Spinner label="正在加载研究工作区" />
+      </div>
+    )
+  const section = overview?.project.exists ? tab : 'overview'
   return (
     <section className="hc-studio" aria-label="深度思考与研究">
-      <header className="hc-studio__top">
-        <div className="hc-studio__brand">
-          <span className="hc-studio__brand-mark" aria-hidden="true" />
-          <div>
-            <h1>深度思考与研究</h1>
-            <p>LLM Wiki · 资料编译为知识 · 结论可溯源</p>
-          </div>
-        </div>
-        <div className="hc-studio__top-meta">
-          {overview ? (
-            <>
-              <span className="hc-studio__project">{overview.project.name}</span>
-              <Tag tone={overview.llm.available ? 'green' : 'amber'}>
-                {overview.llm.available ? `LLM · ${overview.llm.model}` : '确定性编译'}
-              </Tag>
-              <Tag tone="slate">
-                健康 {Math.round((overview.health || 0) * 100)}%
-              </Tag>
-            </>
-          ) : (
-            <Spinner label="读取中" />
-          )}
-          {queuePill}
-        </div>
-      </header>
-
-      <nav className="hc-studio__tabs">
-        {TABS.map((item) => (
+      <nav ref={toolRail} className="rail" aria-label="研究工具">
+        {tabs.map(({ key, icon: Icon, label }) => (
           <button
-            key={item.key}
+            key={key}
             type="button"
-            className={`hc-studio__tab${tab === item.key ? ' is-active' : ''}`}
-            onClick={() => setTab(item.key)}
+            aria-current={section === key ? 'page' : undefined}
+            disabled={!overview?.project.exists && key !== 'overview'}
+            onClick={() => setTab(key)}
+            title={label}
           >
-            <span className="hc-studio__tab-icon" aria-hidden="true">
-              {item.icon}
-            </span>
-            {item.label}
-            {item.key === 'reviews' && reviews.length ? <em>{reviews.length}</em> : null}
-            {item.key === 'pages' && pages.length ? <em>{pages.length}</em> : null}
+            <Icon />
+            {label}
+            {key === 'reviews' && reviews.length > 0 && <em>{reviews.length}</em>}
+            {key === 'overview' && active.length > 0 && <em>{active.length}</em>}
           </button>
         ))}
-        <span className="hc-studio__tabs-spacer" />
-        <button type="button" className="hc-studio__tab is-ghost" onClick={() => void load()} disabled={loading}>
-          {loading ? '同步中…' : '同步'}
+        <button
+          type="button"
+          aria-label="刷新工作区"
+          onClick={() => {
+            setLoading(true)
+            void load()
+          }}
+          disabled={loading}
+        >
+          <RefreshCcw className={loading ? 'spin' : ''} />
+          刷新
         </button>
       </nav>
-
       <div className="hc-studio__body">
-        {tab === 'overview' ? (
+        {error && (
+          <button className="retry error" onClick={refresh}>
+            {error} · 重试
+          </button>
+        )}
+        {overview && section === 'settings' && (
+          <StudioSettings projectId={projectId} overview={overview} onRefresh={refresh} />
+        )}
+        {overview && section === 'overview' ? (
           <OverviewPanel
             projectId={projectId}
             overview={overview}
             loading={loading}
-            onRefresh={() => void load()}
+            onRefresh={refresh}
             onNavigate={setTab}
-            onInit={(template) => void init(template)}
+            onInit={init}
             templates={templates}
             queue={queue as QueueTask[]}
           />
         ) : null}
 
-        {tab === 'pages' ? (
+        {section === 'pages' ? (
           <PagesPanel
             projectId={projectId}
             pages={pages}
+            sources={sources}
             types={pageTypes}
             selected={selectedPage}
             loading={loading}
             onSelect={setSelectedPage}
-            onRefresh={() => void load()}
-            onExternal={(url) => window.open(url, '_blank')}
+            onOpenSource={openPage}
+            chat={
+              <ChatPanel
+                onWikiLink={openWikiLink}
+                projectId={projectId}
+                onOpenPage={openPage}
+                onRefresh={refresh}
+              />
+            }
+            onRefresh={refresh}
+            onExternal={(url) => window.open(url, '_blank', 'noopener,noreferrer')}
           />
         ) : null}
 
-        {tab === 'sources' ? (
+        {section === 'sources' ? (
           <SourcesPanel
             projectId={projectId}
             sources={sources}
             loading={loading}
-            onRefresh={() => void load()}
+            onRefresh={refresh}
             onOpenPage={openPage}
           />
         ) : null}
 
-        {tab === 'graph' ? (
-          <GraphPanel projectId={projectId} onOpenPage={openPage} onResearch={openResearch} refreshKey={graphKey} />
+        {section === 'graph' ? (
+          <GraphPanel
+            projectId={projectId}
+            onOpenPage={openPage}
+            onResearch={openResearch}
+            refreshKey={graphKey}
+          />
         ) : null}
 
-        {tab === 'search' ? <SearchPanel projectId={projectId} onOpenPage={openPage} /> : null}
+        {section === 'search' ? <SearchPanel projectId={projectId} onOpenPage={openPage} /> : null}
 
-        {tab === 'research' ? (
+        {section === 'research' ? (
           <ResearchPanel
             projectId={projectId}
             initialTopic={researchTopic}
+            webEnabled={overview?.searchProvider !== 'none'}
+            localFirst={overview?.searchProvider === 'auto' && (pages.length > 0 || sources.length > 0)}
             tasks={tasks}
+            onWikiLink={openWikiLink}
             onOpenPage={openPage}
-            onRefresh={() => void load()}
+            onRefresh={refresh}
           />
         ) : null}
 
-        {tab === 'chat' ? <ChatPanel projectId={projectId} onOpenPage={openPage} /> : null}
-
-        {tab === 'reviews' ? (
+        {section === 'reviews' || section === 'lint' ? (
           <ReviewPanel
+            lintOnly={section === 'lint'}
             projectId={projectId}
             lint={lint}
             reviews={reviews}
             loading={loading}
-            onRefresh={() => void load()}
+            onRefresh={refresh}
             onOpenPage={openPage}
             onResearch={openResearch}
           />
         ) : null}
       </div>
+      {source && (
+        <Dialog title={source.name} close={() => setSource(undefined)}>
+          <article className="evidence">{source.content}</article>
+          {source.chars > source.content.length && <p className="muted">仅预览前 {source.content.length} 字</p>}
+        </Dialog>
+      )}
     </section>
   )
 }

@@ -1,12 +1,16 @@
+import { History, Plus, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useFeedback } from '@/components/Feedback'
+import { useFeedback } from '@/components/useFeedback'
 import { wikiApi, type ChatMessage, type ChatSession } from './wikiApi'
-import { EmptyState, formatTime, shortPath } from './ui'
+import { EmptyState } from './ui'
+import { formatTime, shortPath } from './format'
 import Markdown from './Markdown'
 
 interface Props {
   projectId: string
   onOpenPage: (path: string) => void
+  onRefresh: () => void
+  onWikiLink: (title: string) => void
 }
 
 const SUGGESTIONS = [
@@ -15,9 +19,10 @@ const SUGGESTIONS = [
   '如果要写一份 1 页决策摘要，最关键的 3 条依据是什么？',
 ]
 
-const ChatPanel = ({ projectId, onOpenPage }: Props) => {
+const ChatPanel = ({ projectId, onOpenPage, onRefresh, onWikiLink }: Props) => {
   const { notify, track } = useFeedback()
   const [sessions, setSessions] = useState<ChatSession[]>([])
+  const [showHistory, setShowHistory] = useState(false)
   const [activeId, setActiveId] = useState('')
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [question, setQuestion] = useState('')
@@ -25,25 +30,19 @@ const ChatPanel = ({ projectId, onOpenPage }: Props) => {
   const [sending, setSending] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
-  const loadSessions = useCallback(async () => {
-    try {
-      const data = await wikiApi.sessions.list(projectId)
+  const loadSessions = useCallback(() => {
+    return wikiApi.sessions.list(projectId).then(data => {
       setSessions(data.items)
-      if (!activeId && data.items.length) setActiveId(data.items[0].id)
-    } catch {
-      setSessions([])
-    }
-  }, [projectId, activeId])
+      setActiveId(id => id || data.items[0]?.id || '')
+    }).catch(() => notify('无法加载会话', 'error'))
+  }, [projectId, notify])
 
   useEffect(() => {
     void loadSessions()
   }, [loadSessions])
 
   useEffect(() => {
-    if (!activeId) {
-      setMessages([])
-      return
-    }
+    if (!activeId) return
     let cancelled = false
     void (async () => {
       try {
@@ -77,12 +76,16 @@ const ChatPanel = ({ projectId, onOpenPage }: Props) => {
       setActiveId(result.sessionId)
       setMessages((current) => [...current.filter((item) => item !== optimistic), optimistic, result.message])
       void loadSessions()
+    } else {
+      setMessages(current => current.filter(item => item !== optimistic))
+      setQuestion(value)
     }
   }
 
   const newSession = async () => {
     const created = await track(() => wikiApi.sessions.create(projectId), { error: '创建会话失败' })
     if (created?.item) {
+      setShowHistory(false)
       setSessions((current) => [created.item, ...current])
       setActiveId(created.item.id)
       setMessages([])
@@ -91,9 +94,13 @@ const ChatPanel = ({ projectId, onOpenPage }: Props) => {
 
   const removeSession = async (id: string) => {
     if (!window.confirm('删除该会话记录？')) return
-    await track(() => wikiApi.sessions.remove(projectId, id), { success: '会话已删除', error: '删除失败' })
+    const result = await track(() => wikiApi.sessions.remove(projectId, id), { success: '会话已删除', error: '删除失败' })
+    if (!result) return
     setSessions((current) => current.filter((item) => item.id !== id))
-    if (activeId === id) setActiveId('')
+    if (activeId === id) {
+      setMessages([])
+      setActiveId(sessions.find(s => s.id !== id)?.id || '')
+    }
   }
 
   const saveAnswer = async (message: ChatMessage, question: string) => {
@@ -101,16 +108,16 @@ const ChatPanel = ({ projectId, onOpenPage }: Props) => {
       () => wikiApi.saveChat(projectId, question, message.content, message.citations || []),
       { loading: '正在沉淀为页面', success: '已保存到 wiki', error: '保存失败' },
     )
-    if (result?.path) notify('已生成问题页，可在知识页面里查看', 'success')
+    if (result?.path) { onRefresh(); onOpenPage(result.path) }
   }
 
-  const lastQuestion = [...messages].reverse().find((message) => message.role === 'user')?.content || ''
+
 
   return (
     <div className="hc-studio__panel hc-studio__panel--chat">
-      <aside className="hc-studio__chat-list">
+      {showHistory && <aside className="hc-studio__chat-list">
         <div className="hc-studio__side-head">
-          <strong>会话</strong>
+          <button className="icon" aria-label="关闭会话记录" onClick={() => setShowHistory(false)}><X /></button>
           <button type="button" className="hc-studio__link" onClick={() => void newSession()}>
             + 新建
           </button>
@@ -124,7 +131,7 @@ const ChatPanel = ({ projectId, onOpenPage }: Props) => {
                 <button
                   type="button"
                   className={`hc-studio__history-item${activeId === session.id ? ' is-active' : ''}`}
-                  onClick={() => setActiveId(session.id)}
+                  onClick={() => {if (activeId !== session.id) setMessages([]); setActiveId(session.id); setShowHistory(false)}}
                 >
                   <span>{session.title}</span>
                   <em>
@@ -143,26 +150,26 @@ const ChatPanel = ({ projectId, onOpenPage }: Props) => {
             ))}
           </ul>
         )}
-      </aside>
+      </aside>}
 
       <section className="hc-studio__chat">
         <header className="hc-studio__chat-head">
-          <div>
-            <strong>基于 wiki 的问答</strong>
-            <span className="hc-studio__muted">回答只依据页面内容，带 [n] 引用</span>
-          </div>
-          <select className="hc-studio__input is-compact" value={mode} onChange={(event) => setMode(event.target.value)}>
-            <option value="fast">快速（4 页）</option>
-            <option value="balanced">均衡（7 页）</option>
-            <option value="deep">深入（10 页 + 图扩展）</option>
+          <button className="icon" disabled={sending} aria-label="会话记录" title="会话记录" onClick={() => setShowHistory(true)}><History /></button>
+          <strong>研究问答</strong>
+          <button className="icon" disabled={sending} aria-label="新建会话" title="新建会话" onClick={newSession}><Plus /></button>
+          <select className="hc-studio__input is-compact" aria-label="问答模式" value={mode} onChange={(event) => setMode(event.target.value)}>
+            <option value="sources">仅原始资料</option>
+            <option value="fast">快速检索</option>
+            <option value="balanced">均衡检索</option>
+            <option value="deep">深入检索</option>
           </select>
         </header>
 
         <div className="hc-studio__messages" ref={scrollRef}>
           {messages.length === 0 ? (
             <EmptyState
-              title="问一个能用现有页面回答的问题"
-              hint="建议先确保「来源」里的资料已经编译成页面，否则问答会明确告诉你没有依据。"
+              title="向知识库提问"
+              hint="通过引用查看原始资料或知识页。"
               action={
                 <div className="hc-studio__chips">
                   {SUGGESTIONS.map((item) => (
@@ -181,8 +188,12 @@ const ChatPanel = ({ projectId, onOpenPage }: Props) => {
                   {message.role === 'assistant' ? (
                     <Markdown
                       content={message.content}
-                      onWikiLink={(title) => notify(`在知识页面里搜索「${title}」`, 'info')}
-                      onExternal={(url) => window.open(url, '_blank')}
+                      onWikiLink={onWikiLink}
+                      onCitation={index => {
+                        const citation = message.citations?.find(item => item.index === index)
+                        if (citation) onOpenPage(citation.path)
+                        else notify('未找到对应来源')
+                      }}
                     />
                   ) : (
                     <p>{message.content}</p>
@@ -205,11 +216,11 @@ const ChatPanel = ({ projectId, onOpenPage }: Props) => {
                   ) : null}
                   {message.role === 'assistant' ? (
                     <div className="hc-studio__msg-actions">
-                      <span className="hc-studio__muted">{message.model || ''}</span>
+                      <span className="hc-studio__muted">{message.model === 'extractive' ? '原文摘录' : message.model === 'extractive-fallback' ? '模型不可用 · 原文摘录' : message.model}</span>
                       <button
                         type="button"
                         className="hc-studio__link"
-                        onClick={() => void saveAnswer(message, lastQuestion)}
+                        onClick={() => void saveAnswer(message, messages[index-1]?.content || '研究问答')}
                       >
                         保存为页面
                       </button>
@@ -237,17 +248,17 @@ const ChatPanel = ({ projectId, onOpenPage }: Props) => {
           <textarea
             className="hc-studio__textarea"
             rows={2}
-            placeholder="输入问题，Enter 发送，Shift + Enter 换行"
+            aria-label="研究问题" maxLength={6000} placeholder="输入问题，Enter 发送，Shift + Enter 换行"
             value={question}
             onChange={(event) => setQuestion(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
                 void send()
               }
             }}
           />
-          <button type="button" className="hc-studio__btn is-primary" onClick={() => void send()} disabled={sending}>
+          <button type="button" className="hc-studio__btn is-primary" onClick={() => void send()} disabled={sending || !question.trim()}>
             {sending ? '思考中…' : '发送'}
           </button>
         </div>

@@ -58,16 +58,18 @@ async def lifespan(app: FastAPI):
     retriever = Retriever(settings, db, embeddings, vector_store, bm25, reranker)
     llm = LLMService(settings)
     rag = RAGService(settings, db, retriever, llm)
-    ingestion = IngestionService(settings, db, embeddings, vector_store, bm25)
-
     wiki_ingest = IngestService(settings, embeddings)
-    wiki_research = DeepResearchService(settings)
-    wiki_chat = ChatService(wiki_ingest.llm)
+    ingestion = IngestionService(settings, db, embeddings, vector_store, bm25, wiki_ingest if settings.wiki_enabled else None)
+    wiki_research = DeepResearchService(settings, wiki_ingest)
+    wiki_chat = ChatService(wiki_ingest.llm, embeddings)
     # 启动即注册所有项目工作区，保证重启后遗留的编译任务会被继续消费
     from .wiki.store import workspace_for
 
     for project in db.list_projects():
-        wiki_ingest.register(workspace_for(settings, project["id"], project["name"]))
+        workspace = workspace_for(settings, project["id"], project["name"])
+        wiki_ingest.register(workspace)
+        if workspace.exists():
+            wiki_research.recover(workspace)
 
     app.state.settings = settings
     app.state.db = db

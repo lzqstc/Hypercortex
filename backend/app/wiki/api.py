@@ -57,6 +57,10 @@ router = APIRouter(prefix="/api/wiki", tags=["wiki"])
 
 class SettingsPatch(BaseModel):
     language: str | None = None
+    purpose: str | None = None
+    schema_text: str | None = Field(default=None, alias="schema")
+    chatModel: str | None = Field(default=None, max_length=120)
+    ingestModel: str | None = Field(default=None, max_length=120)
     autoIngest: bool | None = None
     vectorSearch: bool | None = None
     contextTokens: int | None = Field(default=None, ge=4000, le=1000000)
@@ -112,6 +116,7 @@ class ResearchPayload(BaseModel):
     topic: str = Field(min_length=2, max_length=600)
     seedPages: list[str] = Field(default_factory=list)
     autoIngest: bool = True
+    scope: str = Field(default="web", pattern="^(web|local)$")
 
 
 class ReviewAction(BaseModel):
@@ -261,10 +266,11 @@ def overview(request: Request, project: str | None = None) -> dict[str, Any]:
             {"type": key, "label": TYPE_LABELS.get(key, key), "count": value}
             for key, value in sorted(by_type.items(), key=lambda item: -item[1])
         ],
-        "purpose": workspace.purpose()[:1200] if exists else "",
+        "purpose": workspace.purpose() if exists else "",
         "queue": queue,
         "settings": settings,
         "llm": LLMBridge(_state(request).settings).health(),
+        "searchProvider": _state(request).settings.search_provider,
     }
 
 
@@ -303,7 +309,13 @@ def get_settings_api(request: Request, project: str | None = None) -> dict[str, 
 @router.patch("/settings")
 def patch_settings(request: Request, payload: SettingsPatch, project: str | None = None) -> dict[str, Any]:
     workspace = _workspace(request, project, ensure=True)
-    return {"item": workspace.update_settings(payload.model_dump(exclude_none=True))}
+    with workspace.lock:
+        if payload.purpose is not None:
+            workspace.set_purpose(payload.purpose)
+        if payload.schema_text is not None:
+            workspace.set_schema(payload.schema_text)
+        patch = payload.model_dump(exclude_none=True, exclude={"purpose", "schema_text"})
+        return {"item": workspace.update_settings(patch)}
 
 
 # ---------------------------------------------------------------------------
@@ -332,7 +344,7 @@ async def upload_sources(
     settings = _state(request).settings
     if not files:
         raise HTTPException(status_code=400, detail="请选择至少一个文件")
-    saved: list[str] = []
+    pending: list[tuple[Path, str]] = []
     with tempfile.TemporaryDirectory() as temp_dir:
         for upload in files:
             name = Path(upload.filename or "未命名文件").name
@@ -353,9 +365,10 @@ async def upload_sources(
                         raise HTTPException(status_code=413, detail=f"《{name}》超过 {settings.max_upload_mb} MB")
                     handle.write(chunk)
             await upload.close()
-            relative = copy_source_file(workspace, temp_path, name)
-            saved.append(relative)
-    tasks = _ingest(request).enqueue(workspace, saved)
+            pending.append((temp_path, name))
+        with workspace.lock:
+            saved = [copy_source_file(workspace, path, name) for path, name in pending]
+    tasks = _ingest(request).auto_enqueue(workspace, saved)
     return {"items": saved, "tasks": tasks}
 
 
@@ -365,22 +378,15 @@ def import_documents(request: Request, project: str | None = None) -> dict[str, 
     project_item = _project(request, project)
     workspace = _workspace(request, project_item["id"], ensure=True)
     documents = _state(request).db.list_documents(project_item["id"])
-    saved: list[str] = []
-    missing: list[str] = []
-    for document in documents:
-        stored = document.get("stored_path")
-        if not stored or not Path(stored).is_file():
-            missing.append(document["filename"])
-            continue
-        saved.append(copy_source_file(workspace, Path(stored), document["filename"]))
-    tasks = _ingest(request).enqueue(workspace, saved) if saved else []
-    return {"items": saved, "missing": missing, "tasks": tasks}
+    return _ingest(request).import_documents(workspace, documents)
 
 
 @router.delete("/sources")
 def delete_source(request: Request, path: str, project: str | None = None) -> dict[str, Any]:
     workspace = _workspace(request, project)
     try:
+        if any(item.get("sourcePath") == path and item.get("status") in {"queued", "running"} for item in workspace.queue()):
+            raise HTTPException(status_code=409, detail="请先取消该资料的编译任务")
         result = workspace.delete_source(path)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="来源文件不存在") from None
@@ -413,6 +419,9 @@ def ingest(request: Request, payload: IngestPayload, project: str | None = None)
         paths = payload.paths
     if not paths:
         raise HTTPException(status_code=400, detail="没有可编译的来源，请先导入资料")
+    valid = {path.relative_to(workspace.root).as_posix() for path in workspace.source_files()}
+    if any(path not in valid for path in paths):
+        raise HTTPException(status_code=400, detail="请选择存在的原始资料")
     tasks = _ingest(request).enqueue(workspace, paths, force=payload.force)
     return {"items": tasks}
 
@@ -449,9 +458,17 @@ def rebuild(request: Request, project: str | None = None) -> dict[str, Any]:
     return {"ok": True, "index": workspace.read_text("wiki/index.md")[:400], "overview": workspace.read_text("wiki/overview.md")[:400]}
 
 
+def _require_idle(workspace: WikiWorkspace, research: DeepResearchService) -> None:
+    if any(item.get("status") in {"queued", "running"} for item in workspace.queue()) or any(
+        item.get("status") == "running" for item in research.list_tasks(workspace)
+    ):
+        raise HTTPException(status_code=409, detail="请先等待编译和研究结束或取消任务")
+
+
 @router.post("/reset")
 def reset(request: Request, project: str | None = None) -> dict[str, Any]:
     workspace = _workspace(request, project, ensure=True)
+    _require_idle(workspace, _research(request))
     workspace.clear_pages()
     return {"ok": True}
 
@@ -510,13 +527,16 @@ def save_page(request: Request, payload: PagePayload, project: str | None = None
             target = workspace.path(payload.path)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if not target.is_file():
+        if not target.is_file() or workspace.wiki_dir.resolve() not in target.parents or target.suffix != ".md":
             raise HTTPException(status_code=404, detail="页面不存在")
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8", errors="ignore"))
-        meta["updated"] = today()
         content = payload.content
-        if not content.lstrip().startswith("---"):
-            content = build_frontmatter(meta) + "\n" + normalize_body(content)
+        if content.lstrip().startswith("---"):
+            meta, content = parse_frontmatter(content)
+            if not meta:
+                raise HTTPException(status_code=400, detail="页面元数据格式不正确")
+        meta["updated"] = today()
+        content = build_frontmatter(meta) + "\n" + normalize_body(content)
         workspace.write_text(payload.path, content)
         workspace.rebuild_index()
         workspace.rebuild_overview()
@@ -525,6 +545,8 @@ def save_page(request: Request, payload: PagePayload, project: str | None = None
     title = payload.title.strip()
     if not title:
         raise HTTPException(status_code=400, detail="请填写页面标题")
+    if payload.type not in TYPE_LABELS:
+        raise HTTPException(status_code=400, detail="未知的页面类型")
     relative = workspace.write_page(
         payload.type or "concept",
         title,
@@ -597,7 +619,7 @@ def search(request: Request, payload: SearchPayload, project: str | None = None)
     workspace = _workspace(request, project)
     if not workspace.exists():
         return {"items": [], "context": "", "citations": []}
-    searcher = WikiSearcher(workspace)
+    searcher = WikiSearcher(workspace, _state(request).embeddings)
     hits = searcher.search(
         payload.query,
         limit=payload.limit,
@@ -671,6 +693,7 @@ def save_chat(request: Request, payload: SavePayload, project: str | None = None
     path = _chat(request).save_to_wiki(workspace, payload.question, payload.answer, payload.citations)
     workspace.rebuild_index()
     workspace.rebuild_overview()
+    _reindex_vector(request, workspace, path)
     return {"ok": True, "path": path}
 
 
@@ -694,10 +717,19 @@ async def start_research(request: Request, payload: ResearchPayload, project: st
             payload.topic,
             seed_pages=payload.seedPages,
             auto_ingest=payload.autoIngest,
+            scope=payload.scope,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"item": task}
+
+
+@router.post("/research/{task_id}/cancel")
+def cancel_research(request: Request, task_id: str, project: str | None = None) -> dict[str, bool]:
+    workspace = _workspace(request, project)
+    if not _research(request).cancel(workspace, task_id):
+        raise HTTPException(status_code=409, detail="研究正在写入或已结束")
+    return {"ok": True}
 
 
 @router.get("/research/{task_id}")
@@ -790,7 +822,8 @@ async def review_research(request: Request, review_id: str, project: str | None 
     queries = item.get("searchQueries") or []
     if queries:
         topic = f"{topic}（{'；'.join(queries[:2])}）"
-    task = await _research(request).start(workspace, topic[:200], auto_ingest=True)
+    scope = "local" if _state(request).settings.search_provider.lower() == "none" else "web"
+    task = await _research(request).start(workspace, topic[:200], scope=scope, auto_ingest=True)
     workspace.resolve_review(review_id, "Deep Research")
     return {"item": task}
 
@@ -822,23 +855,63 @@ def export_project(request: Request, project: str | None = None) -> StreamingRes
     )
 
 
+def _stage_archive(archive: zipfile.ZipFile, staging: Path, project_id: str) -> list[str]:
+    paths: list[str] = []
+    for member in archive.infolist():
+        if member.is_dir():
+            continue
+        name = member.filename.replace("\\", "/")
+        parts = name.split("/")
+        if any(part in {"", ".", ".."} or ":" in part for part in parts):
+            raise ValueError("归档路径无效")
+        if parts[0] not in {"raw", "wiki", ".llm-wiki", ".obsidian"} and name not in {"purpose.md", "schema.md"}:
+            raise ValueError("归档包含不支持的目录")
+        target = staging / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with archive.open(member) as source, target.open("xb") as destination:
+            shutil.copyfileobj(source, destination)
+        if name.startswith(".llm-wiki/") and name.endswith(".json"):
+            data = json.loads(target.read_text(encoding="utf-8"))
+            if name in {".llm-wiki/queue.json", ".llm-wiki/research.json", ".llm-wiki/review.json"}:
+                if not isinstance(data, list) or not all(isinstance(entry, dict) for entry in data):
+                    raise ValueError("记录格式错误")
+                for entry in data:
+                    if "projectId" in entry:
+                        entry["projectId"] = project_id
+                    if entry.get("status") in {"running", "queued"}:
+                        entry.update(status="error", stage="已中断", error="请在导入后重新启动任务")
+                target.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        paths.append(name)
+    if "schema.md" not in paths or not any(name.startswith("wiki/") for name in paths):
+        raise ValueError("归档缺少 Wiki 内容")
+    return paths
+
+
 @router.post("/import")
 def import_project(
     request: Request,
     file: UploadFile = File(...),
     project: str = Form("default"),
 ) -> dict[str, Any]:
-    workspace = _workspace(request, project, ensure=True)
-    with tempfile.TemporaryDirectory() as temp_dir:
-        archive_path = Path(temp_dir) / "project.zip"
-        with archive_path.open("wb") as handle:
-            shutil.copyfileobj(file.file, handle)
-        with zipfile.ZipFile(archive_path) as archive:
-            for member in archive.infolist():
-                name = member.filename.replace("\\", "/")
-                if name.startswith("/") or ".." in name.split("/"):
-                    continue
-                archive.extract(member, workspace.root)
-    workspace.rebuild_index()
-    workspace.rebuild_overview()
+    workspace = _workspace(request, project)
+    # 全部文件校验完成后再覆盖同名文件，避免损坏的压缩包部分写入。
+    workspace.root.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=workspace.root.parent) as temp_dir:
+        staging = Path(temp_dir)
+        try:
+            with zipfile.ZipFile(file.file) as archive:
+                if sum(entry.file_size for entry in archive.infolist()) > shutil.disk_usage(staging).free:
+                    raise HTTPException(status_code=413, detail="磁盘空间不足，无法解压工作区")
+                paths = _stage_archive(archive, staging, workspace.project_id)
+        except (zipfile.BadZipFile, OSError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="请使用完整且未加密的 Wiki 导出包") from exc
+        with workspace.lock:
+            _require_idle(workspace, _research(request))
+            workspace.ensure()
+            for name in paths:
+                target = workspace.path(name)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                (staging / name).replace(target)
+            workspace.rebuild_index()
+            workspace.rebuild_overview()
     return {"ok": True}

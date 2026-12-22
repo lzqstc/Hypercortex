@@ -1,23 +1,61 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useFeedback } from '@/components/Feedback'
-import { wikiApi, type PageDetail, type PageSummary } from './wikiApi'
-import { EmptyState, Tag, formatTime, shortPath, typeLabel } from './ui'
+import { useEffect, useMemo, useState, type ReactNode, type KeyboardEvent, type PointerEvent } from 'react'
+import { ChevronRight, FileText } from 'lucide-react'
+import { useFeedback } from '@/components/useFeedback'
+import { wikiApi, type PageDetail, type PageSummary, type SourceItem } from './wikiApi'
+import { EmptyState, Tag } from './ui'
+import { shortPath, typeLabel, TYPE_LABELS } from './format'
 import Markdown from './Markdown'
 
 interface Props {
   projectId: string
   pages: PageSummary[]
+  sources: SourceItem[]
   types: { type: string; label: string; count: number }[]
   selected: string
   loading: boolean
   onSelect: (path: string) => void
   onRefresh: () => void
   onExternal: (url: string) => void
+  chat: ReactNode
+  onOpenSource: (path: string) => void
 }
 
-const PagesPanel = ({ projectId, pages, types, selected, loading, onSelect, onRefresh, onExternal }: Props) => {
+function Divider({side}: {side: 'left' | 'right'}) {
+  const min = side === 'left' ? 190 : 270
+  const max = side === 'left' ? 340 : 620
+  const key = 'hypercortex.pane.' + side
+  const apply = (node: HTMLElement, size: number) => {
+    const width = Math.max(min, Math.min(size, max))
+    node.parentElement!.style.setProperty('--' + side, width + 'px')
+    localStorage.setItem(key, String(width))
+  }
+  const move = (e: PointerEvent<HTMLButtonElement>) => {
+    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+    const bounds = e.currentTarget.parentElement!.getBoundingClientRect()
+    apply(e.currentTarget, side === 'left' ? e.clientX - bounds.left : bounds.right - e.clientX)
+  }
+  const resize = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return
+    e.preventDefault()
+    const pane = side === 'left' ? e.currentTarget.previousElementSibling : e.currentTarget.nextElementSibling
+    const delta = (e.key === 'ArrowLeft' ? -16 : 16) * (side === 'left' ? 1 : -1)
+    apply(e.currentTarget, pane!.getBoundingClientRect().width + delta)
+  }
+  return <button className="divider" aria-label={side === 'left' ? '调整知识树宽度' : '调整预览宽度'}
+    onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
+    onPointerMove={move} onKeyDown={resize} onDoubleClick={e => apply(e.currentTarget, side === 'left' ? 240 : 400)}
+    ref={node => {
+      const width = Number(localStorage.getItem(key))
+      if (node && width) node.parentElement!.style.setProperty('--' + side, width + 'px')
+    }} />
+}
+
+const PagesPanel = ({ chat, sources, onOpenSource, projectId, pages, types, selected, loading, onSelect, onRefresh, onExternal }: Props) => {
   const { notify, track } = useFeedback()
-  const [detail, setDetail] = useState<PageDetail | null>(null)
+  const [loaded, setDetail] = useState<PageDetail | null>(null)
+  const detail = loaded?.path === selected ? loaded : null
+  const [files, setFiles] = useState(false)
+  const [pane, setPane] = useState(selected ? 'reader' : 'tree')
   const [filter, setFilter] = useState('')
   const [typeFilter, setTypeFilter] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
@@ -27,23 +65,20 @@ const PagesPanel = ({ projectId, pages, types, selected, loading, onSelect, onRe
   const [newType, setNewType] = useState('concept')
 
   useEffect(() => {
-    if (!selected) {
-      setDetail(null)
-      return
-    }
+    if (!selected) return
     let cancelled = false
     void (async () => {
       try {
         const data = await wikiApi.pages.get(projectId, selected)
-        if (!cancelled) setDetail(data)
+        if (!cancelled) { setDetail(data); setEditing(null); setPane("reader") }
       } catch {
-        if (!cancelled) setDetail(null)
+        if (!cancelled) notify('无法打开此页面', 'error')
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [projectId, selected])
+  }, [projectId, selected, notify])
 
   const visible = useMemo(() => {
     const needle = filter.trim().toLowerCase()
@@ -122,18 +157,32 @@ const PagesPanel = ({ projectId, pages, types, selected, loading, onSelect, onRe
   }
 
   return (
-    <div className="hc-studio__panel hc-studio__panel--split">
+    <div className="wiki-workspace">
+      <div className="pane-nav">
+        {[['tree','知识树'],['chat','问答'],['reader','预览']].map(([key,label]) =>
+          <button key={key} aria-pressed={pane===key} onClick={() => setPane(key)}>{label}</button>)}
+      </div>
+      <div className={'wiki-panes pane-' + pane}>
       <aside className="hc-studio__side">
         <div className="hc-studio__side-head">
-          <strong>知识页面</strong>
-          <span className="hc-studio__muted">{pages.length} 页</span>
+          <div className="tree-switch">
+            <button aria-pressed={!files} onClick={() => setFiles(false)}>知识树 {pages.length}</button>
+            <button aria-pressed={files} onClick={() => setFiles(true)}>原件 {sources.length}</button>
+          </div>
         </div>
         <input
           className="hc-studio__input"
-          placeholder="搜索标题或内容"
+          aria-label="筛选知识树" placeholder={files ? "搜索原件" : "搜索标题或摘要"}
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
         />
+        {files ? <div className="hc-studio__tree">
+          {sources.filter(file => file.name.toLowerCase().includes(filter.trim().toLowerCase())).map(file =>
+            <button key={file.path} className="hc-studio__tree-item" title={file.path} onClick={() => onOpenSource(file.path)}>
+              <FileText /><span className="hc-studio__tree-title">{file.name}</span>
+            </button>)}
+          {!sources.length && <p className="muted">请在来源页添加资料。</p>}
+        </div> : <>
         <div className="hc-studio__chips">
           <button
             type="button"
@@ -160,17 +209,17 @@ const PagesPanel = ({ projectId, pages, types, selected, loading, onSelect, onRe
           <div className="hc-studio__create">
             <input
               className="hc-studio__input"
-              placeholder="页面标题"
+              aria-label="页面标题" placeholder="页面标题"
               value={newTitle}
               onChange={(event) => setNewTitle(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') void create()
               }}
             />
-            <select className="hc-studio__input" value={newType} onChange={(event) => setNewType(event.target.value)}>
-              {types.map((item) => (
-                <option key={item.type} value={item.type}>
-                  {item.label}
+            <select className="hc-studio__input" aria-label="页面类型" value={newType} onChange={(event) => setNewType(event.target.value)}>
+              {Object.entries(TYPE_LABELS).filter(([key]) => key !== 'other').map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
                 </option>
               ))}
             </select>
@@ -186,32 +235,37 @@ const PagesPanel = ({ projectId, pages, types, selected, loading, onSelect, onRe
             </p>
           ) : (
             grouped.map(([type, items]) => (
-              <div key={type} className="hc-studio__tree-group">
-                <div className="hc-studio__tree-head">
+              <details key={type} className="hc-studio__tree-group" open>
+                <summary className="hc-studio__tree-head"><ChevronRight />
                   <span>{typeLabel(type)}</span>
                   <span>{items.length}</span>
-                </div>
+                </summary>
                 {items.map((page) => (
                   <button
                     key={page.path}
                     type="button"
                     className={`hc-studio__tree-item${selected === page.path ? ' is-active' : ''}`}
                     onClick={() => {
+                      setPane("reader")
                       onSelect(page.path)
                       setEditing(null)
                     }}
                     title={page.title}
                   >
-                    <span className="hc-studio__tree-title">{page.title}</span>
-                    <span className="hc-studio__tree-meta">{formatTime(page.updated)}</span>
+                    <FileText /><span className="hc-studio__tree-title">{page.title}</span>
+
                   </button>
                 ))}
-              </div>
+              </details>
             ))
           )}
         </div>
+      </>}
       </aside>
 
+      <Divider side="left" />
+      {chat}
+      <Divider side="right" />
       <section className="hc-studio__reader">
         {!detail ? (
           <EmptyState
@@ -258,7 +312,7 @@ const PagesPanel = ({ projectId, pages, types, selected, loading, onSelect, onRe
                 <>
                   <textarea
                     className="hc-studio__textarea is-code"
-                    value={draft}
+                    aria-label="编辑知识页" value={draft}
                     rows={24}
                     onChange={(event) => setDraft(event.target.value)}
                   />
@@ -270,7 +324,7 @@ const PagesPanel = ({ projectId, pages, types, selected, loading, onSelect, onRe
                   </div>
                 </>
               ) : (
-                <Markdown content={detail.content} onWikiLink={openByTitle} onExternal={onExternal} />
+                <Markdown content={detail.content.replace(/^# .+\n+/, '') || detail.content} onWikiLink={openByTitle} onExternal={onExternal} />
               )}
             </div>
 
@@ -281,9 +335,9 @@ const PagesPanel = ({ projectId, pages, types, selected, loading, onSelect, onRe
                     <span className="hc-studio__muted">来源</span>
                     <div className="hc-studio__chips">
                       {(detail.meta.sources as string[]).map((source) => (
-                        <Tag key={source} tone="green">
-                          {source}
-                        </Tag>
+                        /^https?:\/\//i.test(source) ? <a key={source} rel="noreferrer" target="_blank" href={source}>{source}</a> :
+                        source.startsWith('web:') ? <Tag key={source}>{source}</Tag> :
+                        <button className="hc-studio__chip" key={source} onClick={() => onOpenSource(source.startsWith('raw/') ? source : 'raw/sources/' + source)}>{source}</button>
                       ))}
                     </div>
                   </div>
@@ -323,6 +377,7 @@ const PagesPanel = ({ projectId, pages, types, selected, loading, onSelect, onRe
           </>
         )}
       </section>
+      </div>
     </div>
   )
 }

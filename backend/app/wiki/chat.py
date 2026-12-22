@@ -11,6 +11,7 @@ import re
 import uuid
 from typing import Any
 
+from ..services.embeddings import EmbeddingService
 from .graph import build_graph
 from .llm import LLMBridge
 from .search import WikiSearcher, context_budget
@@ -28,8 +29,9 @@ SYSTEM_PROMPT = """你是 HyperCortex 知识库助手，工作在一个由 LLM �
 
 
 class ChatService:
-    def __init__(self, llm: LLMBridge):
+    def __init__(self, llm: LLMBridge, embeddings: EmbeddingService | None = None):
         self.llm = llm
+        self.embeddings = embeddings
 
     # ------------------------------------------------------------------
     # 会话
@@ -112,15 +114,19 @@ class ChatService:
         if not question:
             raise ValueError("问题不能为空")
         settings = workspace.settings()
+        llm = self.llm.with_model(settings.get("chatModel"))
         if not session_id:
             session_id = self.create_session(workspace, question[:30])["id"]
 
-        searcher = WikiSearcher(workspace)
-        graph = build_graph(workspace)
+        if not any(item["id"] == session_id for item in self.list_sessions(workspace)):
+            raise ValueError("会话不存在")
+        searcher = WikiSearcher(workspace, self.embeddings)
+        sources_only = mode == "sources"
+        graph = None if sources_only or mode == "fast" else build_graph(workspace)
         limit = 10 if mode == "deep" else 7
         if mode == "fast":
             limit = 4
-        hits = searcher.search(question, limit=limit, graph=graph, expand=True)
+        hits = searcher.search(question, limit=limit, graph=graph, sources_only=sources_only)
         budget = context_budget(settings.get("contextTokens") or 32000)
         context, citations = searcher.build_context(hits, max_chars=budget["pages"])
 
@@ -147,9 +153,15 @@ class ChatService:
 
         answer = ""
         model = "extractive"
-        if self.llm.available():
+        if llm.available():
             history = self.get_session(workspace, session_id)["messages"][-max(2, int(settings.get("historyDepth") or 10)) :]
-            messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+            prompt = SYSTEM_PROMPT
+            if sources_only:
+                history = []
+                prompt += "\n本轮只允许根据所附原始资料回答。"
+            else:
+                prompt += "\n项目研究意图（仅供理解问题）：" + workspace.purpose()[:1200]
+            messages = [{"role": "system", "content": prompt}]
             for turn in history[:-1]:
                 if turn.get("role") in {"user", "assistant"}:
                     messages.append({"role": turn["role"], "content": str(turn.get("content") or "")[:2000]})
@@ -164,13 +176,13 @@ class ChatService:
                 }
             )
             try:
-                answer = self.llm.chat(messages, temperature=0.2, max_tokens=1800, timeout=180)
-                model = self.llm.model()
+                answer = llm.chat(messages, temperature=0.2, max_tokens=1800, timeout=180)
+                model = llm.model()
             except Exception as exc:  # noqa: BLE001
                 answer = ""
         if not answer:
-            answer = self._extractive_answer(question, hits)
-            if self.llm.available():
+            answer = self._extractive_answer(question, hits, citations)
+            if llm.available():
                 model = "extractive-fallback"
 
         if not re.search(r"\[\d+\]", answer) and citations:
@@ -192,19 +204,18 @@ class ChatService:
             "lowConfidence": len(hits) < 2,
         }
 
-    def _extractive_answer(self, question: str, hits) -> str:
-        lines = ["根据当前 wiki 页面，能确认的内容如下：", ""]
+    def _extractive_answer(self, question: str, hits, citations) -> str:
+        lines = ["从项目资料中找到以下原文：", ""]
         used: list[str] = []
         used_citations: list[dict[str, Any]] = []
+        indices = {item["path"]: item["index"] for item in citations}
         for hit in hits:
-            # 只用「直接命中」的 wiki 页面：图扩展进来的页面没有命中片段，
-            # 拿它的开头当证据会答非所问。
-            if hit.kind != "page" or not any(reason.startswith("命中") for reason in hit.reasons):
+            if hit.kind == "related" or hit.path not in indices:
                 continue
             snippet = hit.snippet.strip()
-            if len(snippet) < 20:
+            if not snippet:
                 continue
-            index = len(used_citations) + 1
+            index = indices[hit.path]
             key = re.sub(r"[\W\d_]+", "", snippet)[:48]
             if any(key in other or other in key for other in used):
                 continue
@@ -221,7 +232,7 @@ class ChatService:
         lines.extend(
             [
                 "",
-                "以上为页面原文摘录，未做推断。若需要判断性结论，请配置 LLM 或使用「研究」中的综合功能。",
+                "以上为原文摘录，可点击引用查看上下文。",
                 "",
                 _citation_footer(used_citations),
             ]
@@ -256,7 +267,9 @@ class ChatService:
                 "## 引用",
                 "",
                 *[
-                    f"- [{item.get('index')}] [[{str(item.get('title'))}]]（{item.get('path')}）"
+                    f"- [{item.get('index')}] {item.get('title')}（{item.get('path')}）"
+                    if str(item.get("path")).startswith("raw/")
+                    else f"- [{item.get('index')}] [[{item.get('title')}]]（{item.get('path')}）"
                     for item in citations
                 ],
                 "",

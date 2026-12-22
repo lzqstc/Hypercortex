@@ -167,6 +167,9 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._lock, self.connect() as connection:
             connection.executescript(SCHEMA)
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(conversations)")}
+            if "thread_id" not in columns:
+                connection.execute("ALTER TABLE conversations ADD COLUMN thread_id TEXT")
             # 兼容已有数据库：补齐后加的研究字段
             research_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(researches)").fetchall()
@@ -554,14 +557,16 @@ class Database:
         sources: list[dict[str, Any]],
         model: str,
         latency_ms: int,
+        thread_id: str | None = None,
     ) -> dict[str, Any]:
         conversation_id = f"conv_{uuid.uuid4().hex}"
+        thread_id = thread_id or conversation_id
         created_at = utcnow()
         with self._lock, self.connect() as connection:
             connection.execute(
                 "INSERT INTO conversations "
-                "(id, project_id, question, answer, sources_json, model, latency_ms, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "(id, project_id, question, answer, sources_json, model, latency_ms, created_at, thread_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     conversation_id,
                     project_id,
@@ -571,10 +576,12 @@ class Database:
                     model,
                     latency_ms,
                     created_at,
+                    thread_id,
                 ),
             )
         return {
             "id": conversation_id,
+            "threadId": thread_id,
             "question": question,
             "answer": answer,
             "sources": sources,
@@ -583,13 +590,21 @@ class Database:
             "createdAt": created_at,
         }
 
+    def delete_thread(self, project_id: str, thread_id: str) -> bool:
+        with self._lock, self.connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM conversations WHERE project_id = ? AND COALESCE(thread_id, id) = ?",
+                (project_id, thread_id),
+            )
+            return cursor.rowcount > 0
+
     def list_conversations(self, project_id: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
         query = "SELECT * FROM conversations"
         params: list[Any] = []
         if project_id:
             query += " WHERE project_id = ?"
             params.append(project_id)
-        query += " ORDER BY created_at DESC LIMIT ?"
+        query += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
         params.append(limit)
         with self.connect() as connection:
             rows = connection.execute(query, params).fetchall()
@@ -598,6 +613,7 @@ class Database:
                 "id": row["id"],
                 "projectId": row["project_id"],
                 "question": row["question"],
+                "threadId": row["thread_id"] or row["id"],
                 "answer": row["answer"],
                 "sources": json.loads(row["sources_json"] or "[]"),
                 "model": row["model"],

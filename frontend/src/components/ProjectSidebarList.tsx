@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { api, type DocumentItem, type Project } from '@/services/api'
-import { useFeedback } from '@/components/Feedback'
+import { useFeedback } from '@/components/useFeedback'
 import { setCurrentProject } from '@/utils/project'
 
 type ProjectRow = Project & { documentCount?: number }

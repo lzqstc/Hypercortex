@@ -21,6 +21,7 @@ class ChatRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     question: str = Field(min_length=1, max_length=4000)
+    thread_id: str | None = Field(default=None, alias="threadId", max_length=80)
     project_id: str = Field(default="default", alias="projectId")
     top_k: int = Field(default=6, alias="topK", ge=1, le=20)
     include_citations: bool = Field(default=True, alias="citations")
