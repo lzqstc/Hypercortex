@@ -114,7 +114,7 @@ class ChatService:
         if not question:
             raise ValueError("问题不能为空")
         settings = workspace.settings()
-        llm = self.llm.with_model(settings.get("chatModel"))
+        llm = self.llm.for_project(workspace, "chatModel")
         if not session_id:
             session_id = self.create_session(workspace, question[:30])["id"]
 

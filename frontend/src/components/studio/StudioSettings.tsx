@@ -5,10 +5,12 @@ import { wikiApi, type WikiOverview } from './wikiApi'
 
 export default function StudioSettings({
   projectId,
+  section,
   overview,
   onRefresh,
 }: {
   projectId: string
+  section: string
   overview: WikiOverview
   onRefresh: () => Promise<void>
 }) {
@@ -27,114 +29,105 @@ export default function StudioSettings({
     }
   }, [projectId, revision, track])
   return (
-    <div className="hc-studio__panel">
-      <div className="studio-settings">
-        <h2>研究设置</h2>
-        <p className="muted">
-          {overview.project.name} · {overview.llm.available ? overview.llm.model : '本地抽取模式'} ·{' '}
-          {overview.searchProvider} 检索
-        </p>
-        <form
-          className="stack"
-          key={revision}
-          onSubmit={async (e) => {
-            e.preventDefault()
-            const form = new FormData(e.currentTarget)
-            setBusy(true)
-            const result = await track(
-              () =>
-                wikiApi.settings.patch(projectId, {
+    <div className="studio-settings">
+      <form
+        className="stack"
+        key={revision}
+        hidden={section === 'archive'}
+        onSubmit={async (e) => {
+          e.preventDefault()
+          const form = new FormData(e.currentTarget)
+          const patch =
+            section === 'rules'
+              ? {
+                  purpose: form.get('purpose'),
+                  schema: form.get('schema'),
+                }
+              : {
                   autoIngest: form.has('autoIngest'),
                   vectorSearch: form.has('vectorSearch'),
                   historyDepth: Number(form.get('historyDepth')),
                   contextTokens: Number(form.get('contextTokens')),
-                  chatModel: String(form.get('chatModel')).trim(),
-                  ingestModel: String(form.get('ingestModel')).trim(),
-                  purpose: form.get('purpose'),
-                  schema: form.get('schema'),
-                }),
-              { success: '研究设置已保存' },
-            )
-            setBusy(false)
-            if (result) onRefresh()
-          }}
-        >
+                }
+          setBusy(true)
+          const result = await track(() => wikiApi.settings.patch(projectId, patch), { success: '研究设置已保存' })
+          if (result) await onRefresh()
+          setBusy(false)
+        }}
+      >
+        <fieldset hidden={section !== 'retrieval'} disabled={section !== 'retrieval'}>
+          <p className="muted">控制 Wiki 如何处理资料，以及研究问答可以参考的内容量。</p>
           <label className="setting">
             <span>
-              自动编译<small>添加到 Wiki 来源的资料自动进入编译队列。</small>
+              自动编译<small>来源新增资料时自动排队生成知识页。关闭后，可在「来源」手动编译。</small>
             </span>
-            <input type="checkbox" name="autoIngest" defaultChecked={!!settings.autoIngest} />
+            <input role="switch" type="checkbox" name="autoIngest" defaultChecked={!!settings.autoIngest} />
           </label>
           <label className="setting">
             <span>
-              向量检索<small>编译时建立向量索引，搜索时合并语义相近的页面。</small>
+              向量检索
+              <small>编译时为新页面建立向量索引，检索时寻找语义相近的页面。关闭后仍有关键词和关联检索。</small>
             </span>
-            <input type="checkbox" name="vectorSearch" defaultChecked={!!settings.vectorSearch} />
+            <input role="switch" type="checkbox" name="vectorSearch" defaultChecked={!!settings.vectorSearch} />
           </label>
-          <div className="pair">
-            <label>
-              问答模型
-              <input
-                name="chatModel"
-                maxLength={120}
-                defaultValue={String(settings.chatModel || '')}
-                placeholder="使用后端默认模型"
-              />
-            </label>
-            <label>
-              编译模型
-              <input
-                name="ingestModel"
-                maxLength={120}
-                defaultValue={String(settings.ingestModel || '')}
-                placeholder="使用后端默认模型"
-              />
-            </label>
-          </div>
-          {!overview.llm.available && (
-            <small>在 backend/.env 配置 LLM_PROVIDER、服务地址和凭据后，模型设置生效。</small>
-          )}
           <div className="pair">
             <label>
               上下文预算（tokens）
               <input
-                type="number"
                 name="contextTokens"
+                type="number"
                 required
                 min={4000}
                 max={1000000}
                 defaultValue={Number(settings.contextTokens)}
               />
+              <small>
+                决定研究问答可引用的页面篇幅，建议从 32,000 开始。填 4,000–1,000,000，并为回答预留模型上下文空间。
+              </small>
             </label>
             <label>
               历史消息数
               <input
-                type="number"
                 name="historyDepth"
+                type="number"
                 required
                 min={2}
                 max={40}
                 defaultValue={Number(settings.historyDepth)}
               />
+              <small>研究问答参考的最近消息数，含本次提问。可填 2–40。「仅原始资料」模式忽略历史消息。</small>
             </label>
           </div>
+          <p className="provider-note">
+            联网检索服务 · {overview.searchProvider}。用于查找外部网页，与大语言模型分开配置。可在后端的
+            SEARCH_PROVIDER 中更改。
+          </p>
+        </fieldset>
+        <fieldset hidden={section !== 'rules'} disabled={section !== 'rules'}>
           <label>
             研究意图 · purpose.md
-            <textarea name="purpose" required rows={7} defaultValue={overview.purpose} />
+            <small>写明研究目标、范围和待验证的问题，供模型编译资料和回答问题时参考。</small>
+            <textarea name="purpose" required rows={6} defaultValue={overview.purpose} />
           </label>
           {schema !== undefined && (
             <label>
               页面规则 · schema.md
-              <textarea name="schema" required rows={9} defaultValue={schema} />
+              <small>定义页面类型、目录和引用约定。修改会影响之后的模型编译，已有页面保持原样。</small>
+              <textarea name="schema" required rows={8} defaultValue={schema} />
             </label>
           )}
-          <div className="actions">
-            <button className="btn primary" disabled={busy || schema === undefined}>
-              保存设置
-            </button>
-          </div>
-        </form>
-        <h3>迁移工作区</h3>
+        </fieldset>
+        <div className="actions">
+          <button className="btn primary" disabled={busy || (section === 'rules' && schema === undefined)}>
+            保存设置
+          </button>
+        </div>
+      </form>
+      <div hidden={section !== 'archive'}>
+        <p className="muted">
+          导出项目的 Wiki
+          知识页、原始资料、问答记录、规则和编译队列。模型连接与密钥保留在后端。导入会覆盖同名文件，建议先备份。
+        </p>
         <div className="actions">
           <a className="btn" href={wikiApi.exportUrl(projectId)}>
             <Download />

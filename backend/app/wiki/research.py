@@ -328,7 +328,7 @@ class DeepResearchService:
         if task.get("autoIngest", True):
             archived = self._archive_sources(workspace, topic, documents)
             self.ingest.enqueue(workspace, archived)
-        if self.llm.available() and "## 材料来源" not in content:
+        if self.llm.for_project(workspace, "researchModel").available() and "## 材料来源" not in content:
             content += "\n\n## 材料来源\n" + "\n".join(
                 f"{i}. [{doc['title']}]({doc['url']})" for i, doc in enumerate(documents, 1)
             )
@@ -382,7 +382,7 @@ class DeepResearchService:
         self._patch(workspace, task["id"], stage="整理证据", progress=60, steps=steps,
                     queries=[topic], sources=sources)
         body = ""
-        if self.llm.available():
+        if self.llm.for_project(workspace, "researchModel").available():
             documents = [
                 {"title": hit.title, "url": hit.path, "content": hit.snippet + "\n" + hit.content[:3200]}
                 for hit in evidence
@@ -418,7 +418,7 @@ class DeepResearchService:
 
     def _plan_queries(self, workspace: WikiWorkspace, topic: str, seeds: list[str]) -> list[str]:
         queries: list[str] = []
-        if self.llm.available():
+        if self.llm.for_project(workspace, "researchModel").available():
             prompt = "\n".join(
                 [
                     "把下面的研究主题拆成 3-5 条适合搜索引擎的检索式。",
@@ -431,7 +431,7 @@ class DeepResearchService:
                 ]
             )
             try:
-                data = self.llm.json_object(prompt, max_tokens=600)
+                data = self.llm.for_project(workspace, "researchModel").json_object(prompt, max_tokens=600)
                 raw = data.get("queries") or data.get("items") or []
                 if isinstance(raw, list):
                     queries = [str(item).strip() for item in raw if str(item).strip()]
@@ -604,7 +604,7 @@ class DeepResearchService:
         documents: list[dict[str, Any]],
         internal: str,
     ) -> tuple[str, list[str]]:
-        if self.llm.available():
+        if self.llm.for_project(workspace, "researchModel").available():
             try:
                 content = self._synthesize_with_llm(workspace, topic, documents, internal)
                 if content.strip():
@@ -646,7 +646,7 @@ class DeepResearchService:
                 "只输出研究页正文（Markdown），不要 frontmatter，不要代码围栏包裹全文。",
             ]
         )
-        return self.llm.chat(
+        return self.llm.for_project(workspace, "researchModel").chat(
             [
                 {"role": "system", "content": "你是严谨的研究助理，结论必须落在证据上。"},
                 {"role": "user", "content": prompt},

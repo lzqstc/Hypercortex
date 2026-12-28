@@ -264,6 +264,90 @@ textarea {
   height: 100dvh;
   overflow: hidden;
 }
+.landing {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--canvas);
+}
+.landing-header {
+  height: 64px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 clamp(20px, 4.4vw, 68px);
+  background: white;
+  border-bottom: 1px solid var(--line);
+}
+.landing-header .brand {
+  height: auto;
+  padding: 0;
+}
+.landing-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.landing-actions .btn {
+  min-height: 36px;
+  padding: 6px 13px;
+}
+.landing main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.project-switch {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+  text-align: left;
+}
+.project-switch:hover {
+  border-color: #91bbae;
+  background: #f6fbf9;
+}
+.project-switch small {
+  font-size: 12px;
+}
+.project-switch strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.project-switch strong svg.lucide {
+  width: 16px;
+  height: 16px;
+  color: var(--teal);
+}
+.project-switch strong span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.project-switch__action {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--teal);
+  font-size: 12px;
+  font-weight: 550;
+}
+.project-switch__action svg.lucide {
+  width: 13px;
+  height: 13px;
+}
 .sidebar {
   width: 228px;
   flex: none;
@@ -439,7 +523,7 @@ main {
   flex: 1;
   overflow: auto;
 }
-.compact .sidebar,
+.toggle-small,
 .mobile,
 .scrim {
   display: none;
@@ -730,13 +814,19 @@ dialog {
   border-radius: 18px;
   color: var(--ink);
   max-height: 88dvh;
+  overflow: hidden;
   box-shadow: 0 20px 80px #042d2726;
+}
+dialog.dialog-wide {
+  width: min(980px, 95vw);
 }
 dialog::backdrop {
   background: rgba(6, 29, 28, 0.36);
 }
 .dialog-inner {
   padding: 24px;
+  max-height: 88dvh;
+  overflow: auto;
   overflow-wrap: anywhere;
 }
 .dialog-inner > .line {
@@ -995,10 +1085,41 @@ legend,
     width: 214px;
   }
 }
-@media (max-width: 900px) {
-  .sidebar {
+@media (min-width: 701px) {
+  .compact:not(.drawer) .sidebar {
+    width: 72px;
+    padding-inline: 10px;
+  }
+  .compact:not(.drawer) .sidebar :is(.brand, .nav-item) {
+    justify-content: center;
+    padding-inline: 0;
+    gap: 0;
+    font-size: 0;
+    letter-spacing: 0;
+  }
+  .compact:not(.drawer) .project-switch {
+    align-items: center;
+    padding: 12px;
+  }
+  .compact:not(.drawer) .project-switch :is(small, span) {
     display: none;
   }
+}
+@media (min-width: 701px) and (max-width: 900px) {
+  .workspace:not(.drawer):not(.compact) .sidebar {
+    width: 178px;
+    padding: 0 10px;
+  }
+  .workspace .brand {
+    font-size: 17px;
+  }
+  .sidebar .nav-item {
+    font-size: 13px;
+    gap: 7px;
+    padding: 0 8px;
+  }
+}
+@media (max-width: 900px) {
   .page {
     padding: 24px;
   }
@@ -1010,6 +1131,15 @@ legend,
   }
 }
 @media (max-width: 700px) {
+  .toggle-wide {
+    display: none;
+  }
+  .toggle-small {
+    display: inline;
+  }
+  .sidebar {
+    display: none;
+  }
   .mobile {
     display: flex;
   }
@@ -1035,6 +1165,15 @@ legend,
   }
   .page {
     padding: 18px 15px 44px;
+  }
+  .landing-header {
+    padding: 0 15px;
+  }
+  .landing-actions .btn span {
+    display: none;
+  }
+  .landing-actions .btn {
+    padding: 8px 10px;
   }
   .welcome {
     padding: 24px 20px 90px;

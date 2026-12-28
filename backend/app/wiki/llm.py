@@ -16,6 +16,8 @@ from typing import Any
 import httpx
 
 from ..config import Settings
+from ..model_profiles import project_llm
+from .store import WikiWorkspace
 
 logger = logging.getLogger(__name__)
 
@@ -29,15 +31,13 @@ class LLMBridge:
         self.settings = settings
         self.provider = (settings.llm_provider or "none").lower().strip()
 
-    def with_model(self, name: str | None) -> LLMBridge:
-        if not name:
-            return self
-        return LLMBridge(self.settings.model_copy(update={"llm_model": name}))
+    def for_project(self, workspace: WikiWorkspace, role: str) -> LLMBridge:
+        return LLMBridge(project_llm(self.settings, workspace, role))
 
     def available(self) -> bool:
         if self.provider in {"", "none", "off"}:
             return False
-        if self.provider == "ollama":
+        if self.provider in {"ollama", "compatible"}:
             return True
         return bool(self.settings.llm_api_key)
 
@@ -73,12 +73,15 @@ class LLMBridge:
             "max_tokens": max_tokens or max(1200, self.settings.llm_max_tokens),
             "stream": False,
         }
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=self.settings.llm_timeout_seconds or timeout) as client:
             response = client.post(f"{self.base_url()}/chat/completions", headers=headers, json=payload)
             response.raise_for_status()
             data = response.json()
         try:
-            return str(data["choices"][0]["message"]["content"]).strip()
+            content = data["choices"][0]["message"]["content"]
+            if not isinstance(content, str) or not content.strip():
+                raise LLMUnavailable("服务未返回文本，请检查模型类型和输出长度。")
+            return content.strip()
         except (KeyError, IndexError, TypeError) as exc:
             raise RuntimeError(f"LLM 返回结构异常：{exc}") from exc
 

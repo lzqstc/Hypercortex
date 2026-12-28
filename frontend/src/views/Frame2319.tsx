@@ -1,24 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import {
-  ArrowRight,
   ArrowUpRight,
   BookOpenText,
   BriefcaseBusiness,
   FileText,
-  Folder,
   Layers,
   Microscope,
   Plus,
   Search,
   Trash2,
-  UploadCloud,
 } from 'lucide-react'
-import { Link } from 'react-router'
-import { api, type DocumentItem, type Project } from '@/services/api'
+import { api, type Project } from '@/services/api'
 import { useSpace } from '@/components/useSpace'
 import { useFeedback } from '@/components/useFeedback'
 import { formatTime } from '@/components/studio/format'
-import { DocumentRows } from './Frame2688'
 
 function Landscape() {
   // Layered elevation contours, sampled on a common horizontal axis.
@@ -61,25 +56,14 @@ export default function Home() {
   const { projects, project, select, create, refresh } = useSpace()
   const { track } = useFeedback()
   const [query, setQuery] = useState('')
-  const [docs, setDocs] = useState<DocumentItem[]>([])
   const [expanded, setExpanded] = useState(false)
-  useEffect(() => {
-    let live = true
-    void track(() => api.documents.list(project.id)).then((result) => {
-      if (live && result) setDocs(result.items.slice(0, 5))
-    })
-    return () => {
-      live = false
-    }
-  }, [project.id, track])
   const remove = async (item: Project) => {
     if (!confirm('确认删除「' + item.name + '」和项目下的资料索引与问答记录？此操作无法撤销。')) return
     if (await track(() => api.projects.remove(item.id), { success: '已删除项目' })) {
-      if (item.id === project.id)
-        select(
-          projects.find((p) => p.id === 'default')!,
-          '/',
-        )
+      if (item.id === project.id) {
+        const fallback = projects.find((p) => p.id === 'default')
+        if (fallback) select(fallback, '/')
+      }
       await refresh()
     }
   }
@@ -89,17 +73,13 @@ export default function Home() {
       <section className="welcome">
         <Landscape />
         <div>
-          <h1>知识工作台</h1>
-          <p>汇集项目资料，追溯每个答案的依据。</p>
+          <h1>选择或创建项目</h1>
+          <p>进入项目后，即可使用该项目的知识上传、知识库问答与深度思考研究。</p>
           <div className="actions">
             <button className="btn primary" onClick={create}>
               <Plus />
               新建项目
             </button>
-            <Link className="btn" to="/frame2688">
-              <UploadCloud />
-              上传资料
-            </Link>
           </div>
         </div>
       </section>
@@ -168,26 +148,6 @@ export default function Home() {
           {expanded ? '收起' : '查看全部项目'}
         </button>
       )}
-      <header className="line section-head">
-        <h2>最近资料</h2>
-        <Link className="text-action" to="/frame2688">
-          查看全部 <ArrowRight />
-        </Link>
-      </header>
-      <section className="surface">
-        <div className="table-title">
-          <Folder />
-          {project.name}
-        </div>
-        <DocumentRows docs={docs} />
-        {!docs.length && (
-          <Link className="empty-upload" to="/frame2688">
-            <UploadCloud />
-            上传第一份资料
-            <ArrowRight />
-          </Link>
-        )}
-      </section>
     </div>
   )
 }

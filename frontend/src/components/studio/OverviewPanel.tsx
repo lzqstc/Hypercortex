@@ -258,7 +258,7 @@ const OverviewPanel = ({
           {!overview?.llm.available ? (
             <p className="hc-studio__hint">
               未配置 LLM 时使用确定性编译：抽取式摘要 + 高频概念页，功能可用但缺少判断与矛盾检测。
-              在 <code>backend/.env</code> 设置 <code>LLM_PROVIDER=openai</code> 与 <code>LLM_API_KEY</code> 后重新编译即可升级。
+              在顶部「模型设置」选择服务商和编译模型后，可从「来源」重新编译。
             </p>
           ) : null}
         </section>

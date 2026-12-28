@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     llm_model: str = ""
     llm_temperature: float = 0.1
     llm_max_tokens: int = 1200
+    llm_timeout_seconds: int | None = None
 
     ocr_enabled: bool = False
     allowed_extensions: str = (

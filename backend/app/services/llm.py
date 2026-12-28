@@ -4,9 +4,9 @@ import logging
 import re
 from typing import Any
 
-import httpx
 
 from ..config import Settings
+from ..wiki.llm import LLMBridge
 from .bm25 import tokenize
 from .retrieval_types import RetrievedChunk
 
@@ -25,39 +25,11 @@ SYSTEM_PROMPT = """你是 HyperCortex 企业知识库助手。你必须遵守以
 class LLMService:
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.provider = settings.llm_provider.lower().strip()
-
-    def _model_name(self) -> str:
-        if self.settings.llm_model:
-            return self.settings.llm_model
-        return "qwen2.5:7b" if self.provider == "ollama" else "gpt-4o-mini"
-
-    def _base_url(self) -> str:
-        if self.settings.llm_base_url:
-            return self.settings.llm_base_url.rstrip("/")
-        if self.provider == "ollama":
-            return "http://127.0.0.1:11434/v1"
-        return "https://api.openai.com/v1"
+        self.bridge = LLMBridge(settings)
+        self.provider = self.bridge.provider
 
     def _call_chat(self, messages: list[dict[str, str]]) -> str:
-        api_key = self.settings.llm_api_key
-        if self.provider == "openai" and not api_key:
-            raise RuntimeError("LLM_API_KEY 未配置")
-        headers = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-        payload = {
-            "model": self._model_name(),
-            "messages": messages,
-            "temperature": self.settings.llm_temperature,
-            "max_tokens": self.settings.llm_max_tokens,
-            "stream": False,
-        }
-        with httpx.Client(timeout=120) as client:
-            response = client.post(f"{self._base_url()}/chat/completions", headers=headers, json=payload)
-            response.raise_for_status()
-            data = response.json()
-        return str(data["choices"][0]["message"]["content"]).strip()
+        return self.bridge.chat(messages, max_tokens=self.settings.llm_max_tokens, timeout=120)
 
     def _build_context(self, sources: list[RetrievedChunk]) -> str:
         if not sources:
@@ -130,7 +102,7 @@ class LLMService:
                 "guarded-retrieval",
             )
 
-        if self.provider in {"openai", "ollama"}:
+        if self.bridge.available():
             context = self._build_context(sources)
             messages = [{"role": "system", "content": SYSTEM_PROMPT}]
             for turn in (history or [])[-6:]:
@@ -150,7 +122,7 @@ class LLMService:
                 answer = self._call_chat(messages)
                 if include_citations and not re.search(r"\[\d+\]", answer):
                     answer = self._append_citation_footer(answer, sources)
-                return answer, self._model_name()
+                return answer, self.bridge.model()
             except Exception as exc:
                 logger.warning("LLM call failed, using extractive fallback: %s", exc)
 
@@ -168,6 +140,6 @@ class LLMService:
     def health(self) -> dict[str, Any]:
         return {
             "provider": self.provider,
-            "model": self._model_name() if self.provider != "none" else "extractive-fallback",
-            "baseUrl": self._base_url() if self.provider != "none" else None,
+            "model": self.bridge.model() if self.provider != "none" else "extractive-fallback",
+            "baseUrl": self.bridge.base_url() if self.provider != "none" else None,
         }

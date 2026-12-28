@@ -11,17 +11,23 @@ import json
 import logging
 import shutil
 import tempfile
+import time
+import httpx
 import uuid
 import zipfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..config import get_settings
+from ..model_profiles import (
+    LOCAL_HOSTS, PROVIDERS, ROLES, ProfileInput, persist_profile, prepare_profile,
+    public_profile, read_profile, resolve_profile,
+)
 from ..services.parsers import ParserError, parse_file
 from .chat import ChatService
 from .graph import build_graph
@@ -269,7 +275,7 @@ def overview(request: Request, project: str | None = None) -> dict[str, Any]:
         "purpose": workspace.purpose() if exists else "",
         "queue": queue,
         "settings": settings,
-        "llm": LLMBridge(_state(request).settings).health(),
+        "llm": LLMBridge(_state(request).settings).for_project(workspace, "ingestModel").health(),
         "searchProvider": _state(request).settings.search_provider,
     }
 
@@ -298,6 +304,105 @@ def set_schema(request: Request, payload: PurposePayload, project: str | None = 
     workspace = _workspace(request, project, ensure=True)
     workspace.set_schema(payload.content)
     return {"ok": True}
+
+
+def _model_workspace(request: Request, project: str) -> WikiWorkspace:
+    """Only a local client can change destinations or initiate model probes on this server."""
+    origin = request.headers.get("origin")
+    if (not request.client or request.client.host not in LOCAL_HOSTS | {"testclient"}
+            or request.url.hostname not in LOCAL_HOSTS | {"testserver"}
+            or (origin and urlsplit(origin).netloc != request.url.netloc)):
+        raise HTTPException(403, "请从本机的 localhost 或 127.0.0.1 打开模型设置。")
+    return _workspace(request, project)
+
+
+@router.get("/models")
+def get_models(request: Request, project: str) -> dict[str, Any]:
+    workspace = _model_workspace(request, project)
+    settings = _state(request).settings
+    return {
+        "providers": PROVIDERS,
+        "profile": public_profile(read_profile(settings, workspace)),
+        "system": LLMBridge(settings).health(),
+    }
+
+
+def _prepare_model(request: Request, project: str, payload: ProfileInput, *, save=False, listing=False):
+    workspace = _model_workspace(request, project)
+    settings = _state(request).settings
+    with workspace.lock:
+        try:
+            profile = prepare_profile(payload, read_profile(settings, workspace), listing=listing)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        if save:
+            persist_profile(settings, workspace, profile)
+    return profile
+
+
+@router.put("/models")
+def save_models(request: Request, project: str, payload: ProfileInput) -> dict[str, Any]:
+    profile = _prepare_model(request, project, payload, save=True)
+    return {"profile": public_profile(profile)}
+
+
+def _model_error(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        return {
+            400: "服务拒绝请求，请检查模型是否支持 Chat Completions。",
+            401: "密钥无效，请检查密钥和服务地址。",
+            403: "没有访问权限，请检查模型授权或服务区域。",
+            404: "找不到模型或接口，请核对模型 ID 与基础地址。",
+            429: "超出请求频率或余额限制，请检查配额。",
+        }.get(code, f"服务返回 HTTP {code}，请检查模型服务状态。")
+    if isinstance(exc, httpx.TimeoutException):
+        return "请求超时，请检查服务状态或调高超时时间。"
+    if isinstance(exc, httpx.RequestError):
+        return "无法连接服务，请从后端主机检查地址、端口和网络。"
+    return "未收到兼容的响应，请确认服务支持该接口。"
+
+
+@router.post("/models/list")
+def list_models(request: Request, project: str, payload: ProfileInput) -> dict[str, Any]:
+    profile = _prepare_model(request, project, payload, listing=True)
+    if profile["provider"] in {"system", "none"}:
+        raise HTTPException(400, "请先选择具体服务商。")
+    headers = {}
+    if profile.get("apiKey"):
+        headers["Authorization"] = "Bearer " + profile["apiKey"]
+    try:
+        response = httpx.get(profile["baseUrl"] + "/models", headers=headers, timeout=15, follow_redirects=False)
+        response.raise_for_status()
+        data = response.json()["data"]
+        models = sorted({item["id"] for item in data if isinstance(item, dict)
+                         and isinstance(item.get("id"), str) and 0 < len(item["id"]) <= 160})
+        return {"items": models}
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(502, _model_error(exc) + " 若不支持读取列表，可手动填写模型 ID。") from None
+
+
+@router.post("/models/test")
+def test_models(request: Request, project: str, payload: ProfileInput) -> dict[str, Any]:
+    profile = _prepare_model(request, project, payload)
+    results = []
+    seen = set()
+    for role in ("model", *ROLES):
+        connection = LLMBridge(resolve_profile(_state(request).settings, profile, role))
+        if not connection.available():
+            raise HTTPException(400, "当前未启用大语言模型，请先选择模型服务。")
+        name = connection.model()
+        if name in seen:
+            continue
+        seen.add(name)
+        start = time.monotonic()
+        try:
+            connection.chat([{"role": "user", "content": "Reply with OK only."}], max_tokens=256, timeout=30)
+            result = {"ok": True}
+        except (httpx.HTTPError, ValueError, RuntimeError, TypeError) as exc:
+            result = {"ok": False, "error": _model_error(exc)}
+        results.append({"model": name, "elapsedMs": int((time.monotonic() - start) * 1000), **result})
+    return {"items": results}
 
 
 @router.get("/settings")

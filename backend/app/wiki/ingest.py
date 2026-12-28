@@ -979,8 +979,9 @@ class IngestService:
         settings = workspace.settings()
         self._patch(workspace, task_id, stage="分析内容", detail=f"{len(text)} 字")
         try:
-            if self.llm.available():
-                files, reviews, analysis = self._compile_with_llm(workspace, source_name, text, task_id)
+            llm = self.llm.for_project(workspace, "ingestModel")
+            if llm.available():
+                files, reviews, analysis = self._compile_with_llm(workspace, source_name, text, task_id, llm)
             else:
                 files, reviews, analysis = heuristic_compile(workspace, source_name, text)
                 self._patch(workspace, task_id, detail="未配置 LLM，使用确定性编译")
@@ -1036,8 +1037,8 @@ class IngestService:
         source_name: str,
         text: str,
         task_id: str,
+        llm: LLMBridge,
     ) -> tuple[list[dict[str, str]], list[dict[str, Any]], str]:
-        llm = self.llm.with_model(workspace.settings().get("ingestModel"))
         chunks = split_long_source(text) if len(text) > MAX_SINGLE_PASS_CHARS else [text]
         digest = ""
         analyses: list[str] = []

@@ -13,6 +13,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from ..wiki.store import workspace_for
+from ..model_profiles import profile_path
 from ..models import (
     ChatRequest,
     CloudSyncRequest,
@@ -111,6 +112,7 @@ async def delete_project(request: Request, project_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail="请等待项目上传、编译和研究任务结束后再删除")
     if not state.db.delete_project(project_id):
         raise HTTPException(status_code=404, detail="项目不存在")
+    profile_path(state.settings, project_id).unlink(missing_ok=True)
     return {"ok": True}
 
 

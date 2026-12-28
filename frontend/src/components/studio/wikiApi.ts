@@ -1,6 +1,36 @@
 /** Wiki / 深度研究后端的类型化客户端。
  *  与 backend/app/wiki/api.py 一一对应，路径前缀统一为 /api/wiki。 */
 
+export interface ModelProvider {
+  id: string
+  name: string
+  hint: string
+  docs?: string
+  url?: string
+  editable?: boolean
+  models?: [string, string][]
+}
+
+export interface ModelProfile {
+  provider: string
+  baseUrl: string
+  model: string
+  chatModel: string
+  ingestModel: string
+  researchModel: string
+  timeoutSeconds: number | null
+  hasKey: boolean
+}
+
+export interface ModelConfig {
+  profile: ModelProfile
+  providers: ModelProvider[]
+  system: WikiOverview['llm']
+}
+
+export type ModelDraft = Omit<ModelProfile, 'hasKey'> & { apiKey: string; keepKey: boolean }
+export type ModelTest = { model: string; ok: boolean; elapsedMs: number; error?: string }
+
 export interface WikiProject {
   id: string
   name: string
@@ -262,7 +292,19 @@ const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
 const withProject = (path: string, projectId: string) =>
   `${path}${path.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectId)}`
 
+const modelRequest = <T>(projectId: string, suffix: string, draft: ModelDraft) =>
+  request<T>(withProject('/api/wiki/models' + suffix, projectId), {
+    method: suffix ? 'POST' : 'PUT',
+    body: JSON.stringify(draft),
+  })
+
 export const wikiApi = {
+  models: {
+    get: (id: string) => request<ModelConfig>(withProject('/api/wiki/models', id)),
+    save: (id: string, draft: ModelDraft) => modelRequest<{profile: ModelProfile}>(id, '', draft),
+    test: (id: string, draft: ModelDraft) => modelRequest<{items: ModelTest[]}>(id, '/test', draft),
+    list: (id: string, draft: ModelDraft) => modelRequest<{items: string[]}>(id, '/list', draft),
+  },
   templates: () => request<{ items: { id: string; name: string; description: string; icon: string }[] }>('/api/wiki/templates'),
   projects: () => request<{ items: WikiProject[] }>('/api/wiki/projects'),
   init: (projectId: string, template: string) =>

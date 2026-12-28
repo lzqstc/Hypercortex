@@ -6,6 +6,8 @@ import time
 from typing import Any
 
 from ..config import Settings
+from ..model_profiles import project_llm
+from ..wiki.store import workspace_for
 from ..db import Database
 from .llm import LLMService
 from .retriever import Retriever
@@ -42,8 +44,10 @@ class RAGService:
             question,
             top_k,
         )
+        settings = project_llm(self.settings, workspace_for(self.settings, project_id), "chatModel")
+        llm = self.llm if settings is self.settings else LLMService(settings)
         answer, model = await asyncio.to_thread(
-            self.llm.answer,
+            llm.answer,
             question,
             sources,
             low_confidence,

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useSpace } from '@/components/useSpace'
 import { useFeedback } from '@/components/useFeedback'
 import {
   wikiApi,
@@ -28,11 +29,10 @@ import {
   GitFork,
   ListChecks,
   RefreshCcw,
+  SlidersHorizontal,
   Search,
-  Settings2,
 } from 'lucide-react'
 import { useSearchParams } from 'react-router'
-import StudioSettings from './StudioSettings'
 import { Dialog } from '@/components/Dialog'
 
 interface Props {
@@ -48,11 +48,11 @@ const tabs = [
   { key: 'reviews', label: '审阅', icon: CircleCheckBig },
   { key: 'research', label: '深度研究', icon: FlaskConical },
   { key: 'overview', label: '活动', icon: Activity },
-  { key: 'settings', label: '设置', icon: Settings2 },
 ]
 
 const KnowledgeStudio = ({ projectId = 'default' }: Props) => {
   const { notify } = useFeedback()
+  const { openModels, settingsVersion } = useSpace()
   const [params, setParams] = useSearchParams()
   const tab = tabs.find((t) => t.key === params.get('tab'))?.key || 'pages'
   const setTab = useCallback((name: string) => setParams({ tab: name }), [setParams])
@@ -104,7 +104,7 @@ const KnowledgeStudio = ({ projectId = 'default' }: Props) => {
 
   useEffect(() => {
     void load()
-  }, [load])
+  }, [load, settingsVersion])
 
   useEffect(() => {
     wikiApi
@@ -189,43 +189,55 @@ const KnowledgeStudio = ({ projectId = 'default' }: Props) => {
   const section = overview?.project.exists ? tab : 'overview'
   return (
     <section className="hc-studio" aria-label="深度思考与研究">
-      <nav ref={toolRail} className="rail" aria-label="研究工具">
-        {tabs.map(({ key, icon: Icon, label }) => (
+      <div className="research-bar">
+        <nav ref={toolRail} className="rail" aria-label="研究工具">
+          {tabs.map(({ key, icon: Icon, label }) => (
+            <button
+              key={key}
+              type="button"
+              aria-current={section === key ? 'page' : undefined}
+              disabled={!overview?.project.exists && key !== 'overview'}
+              onClick={() => setTab(key)}
+              title={label}
+            >
+              <Icon />
+              {label}
+              {key === 'reviews' && reviews.length > 0 && <em>{reviews.length}</em>}
+              {key === 'overview' && active.length > 0 && <em>{active.length}</em>}
+            </button>
+          ))}
+        </nav>
+        <div className="research-actions">
           <button
-            key={key}
+            className="icon"
+            title="刷新工作区"
             type="button"
-            aria-current={section === key ? 'page' : undefined}
-            disabled={!overview?.project.exists && key !== 'overview'}
-            onClick={() => setTab(key)}
-            title={label}
+            aria-label="刷新工作区"
+            onClick={() => {
+              setLoading(true)
+              void load()
+            }}
+            disabled={loading}
           >
-            <Icon />
-            {label}
-            {key === 'reviews' && reviews.length > 0 && <em>{reviews.length}</em>}
-            {key === 'overview' && active.length > 0 && <em>{active.length}</em>}
+            <RefreshCcw className={loading ? 'spin' : ''} />
           </button>
-        ))}
-        <button
-          type="button"
-          aria-label="刷新工作区"
-          onClick={() => {
-            setLoading(true)
-            void load()
-          }}
-          disabled={loading}
-        >
-          <RefreshCcw className={loading ? 'spin' : ''} />
-          刷新
-        </button>
-      </nav>
+          <button
+            type="button"
+            className="btn model-shortcut"
+            title="模型设置"
+            aria-label="模型设置"
+            onClick={openModels}
+          >
+            <SlidersHorizontal />
+            <span>模型设置</span>
+          </button>
+        </div>
+      </div>
       <div className="hc-studio__body">
         {error && (
           <button className="retry error" onClick={refresh}>
             {error} · 重试
           </button>
-        )}
-        {overview && section === 'settings' && (
-          <StudioSettings projectId={projectId} overview={overview} onRefresh={refresh} />
         )}
         {overview && section === 'overview' ? (
           <OverviewPanel

@@ -8,44 +8,36 @@ import {
   Check,
   ChevronRight,
   CircleHelp,
-  FileSearch,
   FolderClosed,
-  FolderPlus,
   Layers3,
-  LayoutGrid,
   Menu,
   MessageSquareText,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
   Search,
   Settings2,
   UploadCloud,
   type LucideIcon,
 } from 'lucide-react'
-import { api, type BootstrapData, type ChatSource, type Project, type Settings } from '@/services/api'
+import { api, type BootstrapData, type ChatSource, type Project } from '@/services/api'
 import { getCurrentProject, setCurrentProject } from '@/utils/project'
 import { useFeedback } from './useFeedback'
 import { routes } from '@/router/routes'
+import SettingsDialog from './SettingsDialog'
 
 const sections: [string, string, LucideIcon][] = [
-  ['/', '工作台', LayoutGrid],
   ['/frame2688', '知识上传', UploadCloud],
   ['/frame21123', '知识库问答', MessageSquareText],
   ['/frame21608', '深度思考与研究', Network],
 ]
+const projectRoutes = sections.map(([url]) => url)
 const templates = [
   ['业务型', '产品、流程与团队文档'],
   ['研究型', '论点、方法与研究发现'],
   ['阅读型', '书摘、作者与主题关联'],
   ['个人成长型', '目标、行动与复盘'],
   ['通用型', '自由整理各类知识'],
-]
-const preferences: [keyof Settings, string, string][] = [
-  ['autoSync', '同步至研究工作区', '将新解析的资料自动复制到对应项目的 Wiki 来源。'],
-  ['deepSearch', '扩展知识库检索', '问答时增加检索片段数量，覆盖更多依据。'],
-  ['citations', '显示引用来源', '在知识库回答下方展示文档和原文片段。'],
 ]
 
 function QuickSearch({ close, project }: { close: () => void; project: Project }) {
@@ -172,7 +164,7 @@ function NewProject({ close }: { close: () => void }) {
             取消
           </button>
           <button className="btn primary" disabled={saving}>
-            {saving ? '创建中…' : '创建并上传资料'}
+            {saving ? '创建中…' : '创建并进入项目'}
             <ChevronRight />
           </button>
         </div>
@@ -187,10 +179,12 @@ export default function Workspace() {
   const [error, setError] = useState('')
   const [modal, setModal] = useState('')
   const [drawer, setDrawer] = useState(false)
+  const [settingsVersion, setSettingsVersion] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
   const { pathname } = useLocation()
   const navigate = useNavigate()
-  const { track } = useFeedback()
+  const routePath = pathname.length > 1 ? pathname.replace(/\/+$/, '') || '/' : pathname
+  const inProject = projectRoutes.includes(routePath)
   const generation = useRef(0)
   const refresh = useCallback(() => {
     const request = generation.current + 1
@@ -216,13 +210,13 @@ export default function Workspace() {
     const handleKey = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        if (!document.querySelector('dialog[open]')) setModal('search')
+        if (inProject && !document.querySelector('dialog[open]')) setModal('search')
       }
       if (event.key === 'Escape') setDrawer(false)
     }
     window.addEventListener('keydown', handleKey)
     return () => window.removeEventListener('keydown', handleKey)
-  }, [])
+  }, [inProject])
   const project =
     data?.projects.find((p) => p.id === current.id) ||
     data?.projects.find((p) => p.id === 'default') ||
@@ -255,124 +249,20 @@ export default function Workspace() {
     setDrawer(false)
     setModal('new')
   }
-  const studio = pathname === '/frame21608'
-  const compact = studio || collapsed
-  const title = sections.find(([url]) => url === pathname)?.[1] || '使用指南'
-  return (
-    <Context.Provider
-      value={{ project, projects: data.projects, settings: data.settings, select, refresh, create }}
-    >
-      <div className={'workspace' + (compact ? ' compact' : '') + (drawer ? ' drawer' : '')}>
-        {drawer && <button className="scrim" aria-label="关闭导航" onClick={() => setDrawer(false)} />}
-        <aside className="sidebar" onClick={() => setDrawer(false)}>
-          <Link to="/" className="brand">
-            <span className="brand-mark">
-              <Layers3 />
-            </span>
-            HyperCortex
-          </Link>
-          <button className="btn nav-create" onClick={create}>
-            <Plus />
-            新建项目
-          </button>
-          <nav aria-label="主导航">
-            {sections.map(([url, label, Icon]) => (
-              <NavLink key={url} to={url} className="nav-item">
-                <Icon />
-                {label}
-              </NavLink>
-            ))}
-          </nav>
-          <div className="nav-label">
-            我的项目
-            <button aria-label="新建项目" onClick={create}>
-              <FolderPlus />
-            </button>
-          </div>
-          <div className="project-nav">
-            {data.projects.map((item) => (
-              <button
-                key={item.id}
-                className="nav-item"
-                aria-current={item.id === project.id}
-                onClick={() =>
-                  select(item, pathname === '/' || pathname === '/frame21992' ? '/frame2688' : pathname)
-                }
-              >
-                <FolderClosed />
-                <span>{item.name}</span>
-                {item.id === project.id && <i />}
-              </button>
-            ))}
-          </div>
-          <footer>
-            <NavLink className="nav-item" to="/frame21992">
-              <CircleHelp />
-              使用指南
-            </NavLink>
-            <button className="nav-item" onClick={() => setModal('settings')}>
-              <Settings2 />
-              工作台设置
-            </button>
-          </footer>
-        </aside>
-        <div className="main-area">
-          <header className="toolbar">
-            <button
-              className="icon"
-              aria-label="切换导航"
-              onClick={() => {
-                if (studio || window.innerWidth <= 900) setDrawer(true)
-                else setCollapsed(!collapsed)
-              }}
-            >
-              {studio ? <Menu /> : compact ? <PanelLeftOpen /> : <PanelLeftClose />}
-            </button>
-            <div className="crumb">
-              {pathname !== '/' && (
-                <>
-                  <Link to="/">{project.name}</Link>
-                  <ChevronRight />
-                </>
-              )}
-              <b>{title}</b>
-            </div>
-            <button className="quick" aria-label="搜索当前项目" onClick={() => setModal('search')}>
-              <Search />
-              <span>搜索项目资料</span>
-              <kbd>Ctrl K</kbd>
-            </button>
-            <button
-              className="icon"
-              aria-label="通知"
-              onClick={() => {
-                setModal('notifications')
-                void refresh()
-              }}
-            >
-              <Bell />
-            </button>
-            <button className="avatar" aria-label="工作台设置" onClick={() => setModal('settings')}>
-              HC
-            </button>
-          </header>
-          {error && (
-            <button className="error retry" onClick={refresh}>
-              {error} · 重试
-            </button>
-          )}
-          <main key={project.id}>
-            <Routes>
-              {routes.map(({ path, component: View }) => (
-                <Route key={path} path={path} element={<View />} />
-              ))}
-              <Route path="*" element={<Navigate replace to="/" />} />
-            </Routes>
-          </main>
-        </div>
-      </div>
+  const compact = collapsed
+  const title = inProject ? sections.find(([url]) => url === routePath)?.[1] || '' : ''
+  const pageRoutes = (
+    <Routes>
+      {routes.map(({ path, component: View }) => (
+        <Route key={path} path={path} element={<View />} />
+      ))}
+      <Route path="*" element={<Navigate replace to="/" />} />
+    </Routes>
+  )
+  const modals = (
+    <>
       {modal === 'new' && <NewProject close={close} />}
-      {modal === 'search' && <QuickSearch project={project} close={close} />}
+      {modal === 'search' && inProject && <QuickSearch project={project} close={close} />}
       {modal === 'notifications' && (
         <Dialog title="通知" close={close}>
           {data.notifications.length
@@ -385,38 +275,155 @@ export default function Workspace() {
             : '暂无通知'}
         </Dialog>
       )}
-      {modal === 'settings' && (
-        <Dialog title="工作台设置" close={close}>
-          {preferences.map(([key, label, hint]) => (
-            <label className="setting" key={key}>
-              <span>
-                {label}
-                <small>{hint}</small>
-              </span>
-              <input
-                type="checkbox"
-                role="switch"
-                checked={data.settings[key]}
-                onChange={async (e) => {
-                  const value = e.target.checked
-                  const result = await track(() => api.settings.update({ [key]: value }))
-                  if (result) setData((prev) => prev && { ...prev, settings: result.item })
-                }}
-              />
-            </label>
-          ))}
-          <div className="actions">
-            <Link className="btn" to="/frame21992" onClick={close}>
-              <BookOpen />
-              使用指南
-            </Link>
-            <Link className="btn primary" to="/frame21608?tab=settings" onClick={close}>
-              <FileSearch />
-              研究设置
-            </Link>
-          </div>
-        </Dialog>
+      {(modal === 'settings' || modal === 'models') && (
+        <SettingsDialog
+          project={project}
+          projects={data.projects}
+          allowSwitch={!inProject}
+          initial={modal === 'models' ? 'models' : 'general'}
+          settings={data.settings}
+          onSettingsChange={(settings) => setData((prev) => prev && { ...prev, settings })}
+          onRefreshProjects={async () => {
+            setSettingsVersion((version) => version + 1)
+            await refresh()
+          }}
+          close={close}
+        />
       )}
+    </>
+  )
+  return (
+    <Context.Provider
+      value={{
+        project,
+        projects: data.projects,
+        settings: data.settings,
+        select,
+        refresh,
+        create,
+        openModels: () => setModal('models'),
+        settingsVersion,
+      }}
+    >
+      {inProject ? (
+        <div className={'workspace' + (compact ? ' compact' : '') + (drawer ? ' drawer' : '')}>
+          {drawer && <button className="scrim" aria-label="关闭导航" onClick={() => setDrawer(false)} />}
+          <aside className="sidebar" onClick={() => setDrawer(false)}>
+            <Link to="/" className="brand" aria-label="HyperCortex 工作台">
+              <span className="brand-mark">
+                <Layers3 />
+              </span>
+              HyperCortex
+            </Link>
+            <Link className="project-switch" to="/" aria-label={'当前项目 ' + project.name + '，返回项目列表'}>
+              <small>当前项目</small>
+              <strong>
+                <FolderClosed />
+                <span>{project.name}</span>
+              </strong>
+              <span className="project-switch__action">
+                切换项目
+                <ChevronRight />
+              </span>
+            </Link>
+            <nav aria-label="项目导航">
+              {sections.map(([url, label, Icon]) => (
+                <NavLink key={url} to={url} className="nav-item" title={label} aria-label={label}>
+                  <Icon />
+                  {label}
+                </NavLink>
+              ))}
+            </nav>
+            <footer>
+              <NavLink className="nav-item" to="/frame21992" title="使用指南" aria-label="使用指南">
+                <CircleHelp />
+                使用指南
+              </NavLink>
+              <button
+                className="nav-item"
+                title="工作台设置"
+                aria-label="工作台设置"
+                onClick={() => setModal('settings')}
+              >
+                <Settings2 />
+                工作台设置
+              </button>
+            </footer>
+          </aside>
+          <div className="main-area">
+            <header className="toolbar">
+              <button
+                className="icon"
+                aria-label="切换导航"
+                onClick={() => {
+                  if (window.innerWidth <= 700) setDrawer(true)
+                  else setCollapsed(!collapsed)
+                }}
+              >
+                <Menu className="toggle-small" />
+                {compact ? <PanelLeftOpen className="toggle-wide" /> : <PanelLeftClose className="toggle-wide" />}
+              </button>
+              <div className="crumb">
+                <Link to="/">{project.name}</Link>
+                <ChevronRight />
+                <b>{title}</b>
+              </div>
+              <button className="quick" aria-label="搜索当前项目" onClick={() => setModal('search')}>
+                <Search />
+                <span>搜索项目资料</span>
+                <kbd>Ctrl K</kbd>
+              </button>
+              <button
+                className="icon"
+                aria-label="通知"
+                onClick={() => {
+                  setModal('notifications')
+                  void refresh()
+                }}
+              >
+                <Bell />
+              </button>
+              <button className="avatar" aria-label="工作台设置" onClick={() => setModal('settings')}>
+                HC
+              </button>
+            </header>
+            {error && (
+              <button className="error retry" onClick={refresh}>
+                {error} · 重试
+              </button>
+            )}
+            <main key={project.id}>{pageRoutes}</main>
+          </div>
+        </div>
+      ) : (
+        <div className="landing">
+          <header className="landing-header">
+            <Link to="/" className="brand" aria-label="HyperCortex 工作台">
+              <span className="brand-mark">
+                <Layers3 />
+              </span>
+              HyperCortex
+            </Link>
+            <div className="landing-actions">
+              <NavLink className="btn" to="/frame21992">
+                <BookOpen />
+                <span>使用指南</span>
+              </NavLink>
+              <button className="btn" onClick={() => setModal('settings')}>
+                <Settings2 />
+                <span>工作台设置</span>
+              </button>
+            </div>
+          </header>
+          {error && (
+            <button className="error retry" onClick={refresh}>
+              {error} · 重试
+            </button>
+          )}
+          <main key={pathname}>{pageRoutes}</main>
+        </div>
+      )}
+      {modals}
     </Context.Provider>
   )
 }

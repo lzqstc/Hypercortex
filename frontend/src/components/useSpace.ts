@@ -7,6 +7,8 @@ interface Space {
   settings: Settings
   select: (project: Project, path?: string) => void
   create: () => void
+  openModels: () => void
+  settingsVersion: number
   refresh: () => Promise<void>
 }
 export const Context = createContext<Space | null>(null)

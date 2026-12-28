@@ -1,11 +1,15 @@
 """Run the two ingestion workers, FastAPI routes and database together in a disposable workspace."""
 
+import io
+import json
 import tempfile
+import zipfile
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -84,3 +88,79 @@ class WorkspaceTest(unittest.TestCase):
         self.assertFalse(self.request("GET", "wiki/sources", params={"project": "default"})["items"])
         self.request("DELETE", "conversations/" + reply["threadId"], params={"project_id": self.project})
         self.assertFalse(self.request("GET", "conversations", params={"project_id": self.project})["items"])
+
+    def test_project_models_are_isolated_and_not_exported(self):
+        secret = "dummy-test-credential"
+        draft = {"provider": "custom", "model": "main", "baseUrl": "https://example.org/v1", "apiKey": secret}
+        result = self.request("PUT", "wiki/models", json=draft)
+        self.assertTrue(result["profile"]["hasKey"])
+        self.assertNotIn(secret, str(result))
+        self.assertNotIn(secret, str(self.request("GET", "wiki/models")))
+        other = self.request("GET", "wiki/models", params={"project": "default"})
+        self.assertFalse(other["profile"]["hasKey"])
+        url = "/api/wiki/models?project=" + self.project
+        invalid = self.client.put(url, json={**draft, "timeoutSeconds": 1})
+        self.assertEqual(invalid.status_code, 422)
+        self.assertNotIn(secret, invalid.text)
+        changed = {**draft, "baseUrl": "https://other.example.org/v1", "apiKey": "", "keepKey": True}
+        self.assertEqual(self.client.put(url, json=changed).status_code, 400)
+        self.assertEqual(self.client.put(url, json=draft, headers={"origin": "https://elsewhere.test"}).status_code, 403)
+        self.request("PUT", "wiki/models", json={**draft, "apiKey": "", "keepKey": True, "model": "updated"})
+        exported = self.client.get("/api/wiki/export", params={"project": self.project})
+        with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+            for name in archive.namelist():
+                self.assertNotIn(secret.encode(), archive.read(name))
+        self.request("PUT", "wiki/models", json={"provider": "none"})
+        self.assertFalse(self.request("GET", "wiki/models")["profile"]["hasKey"])
+
+    def test_model_listing_probes_and_per_task_dispatch(self):
+        requests = []
+
+        def provider(_transport, request):
+            self.assertEqual(request.headers["Authorization"], "Bearer test-token")
+            if request.url.path == "/v1/models":
+                return httpx.Response(200, json={"data": [{"id": "chat-a"}, {"id": "chat-a"}, {"id": "compile-b"}]})
+            self.assertEqual(request.url.path, "/v1/chat/completions")
+            payload = json.loads(request.content)
+            name = payload["model"]
+            if name == "forbidden":
+                return httpx.Response(401, text="private service response")
+            requests.append((name, request.extensions["timeout"]["read"]))
+            content = "滨水湿地有助于改善河流水质 [1]"
+            if name == "compile-b":
+                content = "---FILE: wiki/concepts/湿地.md---\n# 湿地\n\n湿地是重要的生态系统。\n---END FILE---"
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+        self.enterContext(patch.object(httpx.HTTPTransport, "handle_request", provider))
+        config = {
+            "provider": "custom", "baseUrl": "https://example.org/v1", "apiKey": "test-token",
+            "model": "chat-a", "chatModel": "chat-a", "ingestModel": "compile-b",
+            "researchModel": "research-c", "timeoutSeconds": 77,
+        }
+        listing = self.request("POST", "wiki/models/list", json=config)
+        self.assertEqual(listing["items"], ["chat-a", "compile-b"])
+        probe = self.request("POST", "wiki/models/test", json=config)
+        self.assertEqual(len(probe["items"]), 3)
+        self.assertTrue(all(item["ok"] for item in probe["items"]))
+        self.assertEqual(self.request("GET", "wiki/models")["profile"]["provider"], "system")
+        denied = self.request("POST", "wiki/models/test", json={**config, "model": "forbidden"})
+        self.assertFalse(denied["items"][0]["ok"])
+        self.assertNotIn("private service response", str(denied))
+
+        requests.clear()
+        self.request("PUT", "wiki/models", json=config)
+        topic = "滨水湿地"
+        content = "滨水湿地有助于改善城市河流水质。滨水湿地需要定期观测水质、植物生长情况并记录水位的变化。"
+        self.request("POST", "uploads", data={"project_id": self.project},
+                     files={"files": ("研究.md", content.encode(), "text/markdown")})
+        queue = self.wait_for("wiki/queue", lambda r: r["items"] and r["items"][0]["status"] in {"done", "error"})
+        self.assertEqual(queue["items"][0]["status"], "done")
+        self.assertIn("wiki/concepts/湿地.md", queue["items"][0]["pagesWritten"])
+        rag = self.request("POST", "chat", json={"projectId": self.project, "question": topic})["item"]
+        self.assertEqual(rag["model"], "chat-a")
+        wiki = self.request("POST", "wiki/chat", json={"question": topic, "mode": "sources"})
+        self.assertEqual(wiki["message"]["model"], "chat-a")
+        task = self.request("POST", "wiki/research", json={"topic": topic, "scope": "local"})["item"]
+        result = self.wait_for("wiki/research/" + task["id"], lambda r: r["item"]["status"] != "running")
+        self.assertEqual(result["item"]["status"], "completed")
+        self.assertEqual(requests, [("compile-b", 77)] * 2 + [("chat-a", 77)] * 2 + [("research-c", 77)])

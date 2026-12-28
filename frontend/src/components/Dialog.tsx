@@ -2,7 +2,17 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import type { ChatSource } from '@/services/api'
 
-export function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+export function Dialog({
+  title,
+  close,
+  children,
+  wide = false,
+}: {
+  title: string
+  close: () => void
+  children: ReactNode
+  wide?: boolean
+}) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const dialog = ref.current!
@@ -12,8 +22,12 @@ export function Dialog({ title, close, children }: { title: string; close: () =>
   return (
     <dialog
       ref={ref}
+      className={wide ? 'dialog-wide' : undefined}
       aria-label={title}
-      onCancel={close}
+      onCancel={(event) => {
+        event.preventDefault()
+        close()
+      }}
       onClick={(event) => {
         if (event.target === ref.current) close()
       }}

@@ -141,6 +141,9 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    # Pydantic errors include the original input. Model settings can contain credentials.
+    if request.url.path.startswith("/api/wiki/models"):
+        return JSONResponse(status_code=422, content={"error": "请检查模型名称、服务地址与超时范围。"})
     return JSONResponse(
         status_code=422,
         content={"error": "请求参数不合法", "detail": exc.errors()},
